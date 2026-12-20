@@ -13,19 +13,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restaurar imagenes (estan guardadas en base64)
+      - name: Buscar proyecto y restaurar imagenes
         run: |
-          # Si los archivos quedaron dentro de una subcarpeta, mueve todo a la raiz
-          if [ ! -f "AndroidManifest.xml" ]; then
-            SUBDIR=$(find . -maxdepth 2 -name "AndroidManifest.xml" -exec dirname {} \; | head -n 1)
-            if [ -n "$SUBDIR" ]; then
-              mv "$SUBDIR"/* "$SUBDIR"/.[!.]* . 2>/dev/null || true
-            fi
+          echo "=== Estructura actual del repositorio ==="
+          find . -maxdepth 4 -not -path '*/.*'
+
+          # Buscar donde esta AndroidManifest.xml sin importar la profundidad
+          MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
+          if [ -z "$MANIFEST" ]; then
+            echo "ERROR: No se encontro AndroidManifest.xml en ninguna carpeta. Revisa que hayas subido todos los archivos del ZIP."
+            exit 1
           fi
-          mkdir -p assets/images/art
-          base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
-          base64 -d assets/images/art/kz.png.b64 > assets/images/art/kz.png
-          rm assets/images/items-opaque.png.b64 assets/images/art/kz.png.b64
+
+          # Mover todo a la raiz si estaba en subcarpetas
+          PROJ_DIR=$(dirname "$MANIFEST")
+          if [ "$PROJ_DIR" != "." ]; then
+            echo "Moviendo proyecto desde $PROJ_DIR a la raiz..."
+            cp -r "$PROJ_DIR"/* .
+          fi
+
+          # Restaurar imagenes si existen los .b64
+          if [ -f "assets/images/items-opaque.png.b64" ]; then
+            base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
+            rm assets/images/items-opaque.png.b64
+          else
+            echo "Aviso: No se encontro items-opaque.png.b64"
+          fi
+
+          if [ -f "assets/images/art/kz.png.b64" ]; then
+            mkdir -p assets/images/art
+            base64 -d assets/images/art/kz.png.b64 > assets/images/art/kz.png
+            rm assets/images/art/kz.png.b64
+          else
+            echo "Aviso: No se encontro kz.png.b64"
+          fi
 
       - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
