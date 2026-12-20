@@ -8,8 +8,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      NDK_VERSION: r16b
     steps:
       - uses: actions/checkout@v4
 
@@ -40,11 +38,11 @@ jobs:
             rm assets/images/art/kz.png.b64
           fi
 
-      - name: Descargar NDK ${{ env.NDK_VERSION }}
+      - name: Instalar NDK r16b con sdkmanager
         run: |
-          curl -fsSL -o ndk.zip "https://google.com{NDK_VERSION}-linux-x86_64.zip"
-          unzip -q ndk.zip -d "$HOME"
-          echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$ANDROID_HOME" -name "sdkmanager" | head -n 1)
+          yes | "$SDKMANAGER" "ndk;16.1.4479499" > /dev/null
+          echo "NDK=$ANDROID_HOME/ndk/16.1.4479499" >> "$GITHUB_ENV"
 
       - name: Crear librerias stub (BlockLauncher las reemplaza al cargar el addon)
         run: |
