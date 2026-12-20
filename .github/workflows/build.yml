@@ -15,10 +15,8 @@ jobs:
 
       - name: Descomprimir proyecto y restaurar imagenes
         run: |
-          # Descomprimir el ZIP principal que subiste al repositorio
           unzip -q -o "MrCrayfishFurnitureMod-MCPE-v4-0.11.1 (1).zip"
 
-          # Buscar donde quedo AndroidManifest.xml y mover todo a la raiz
           MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
           if [ -z "$MANIFEST" ]; then
             echo "ERROR: No se encontro AndroidManifest.xml dentro del ZIP."
@@ -31,7 +29,6 @@ jobs:
             cp -r "$PROJ_DIR"/* .
           fi
 
-          # Restaurar imagenes en base64
           if [ -f "assets/images/items-opaque.png.b64" ]; then
             base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
             rm assets/images/items-opaque.png.b64
