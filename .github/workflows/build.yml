@@ -13,39 +13,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Buscar proyecto y restaurar imagenes
+      - name: Descomprimir proyecto y restaurar imagenes
         run: |
-          echo "=== Estructura actual del repositorio ==="
-          find . -maxdepth 4 -not -path '*/.*'
+          # Descomprimir el ZIP principal que subiste al repositorio
+          unzip -q -o "MrCrayfishFurnitureMod-MCPE-v4-0.11.1 (1).zip"
 
-          # Buscar donde esta AndroidManifest.xml sin importar la profundidad
+          # Buscar donde quedo AndroidManifest.xml y mover todo a la raiz
           MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
           if [ -z "$MANIFEST" ]; then
-            echo "ERROR: No se encontro AndroidManifest.xml en ninguna carpeta. Revisa que hayas subido todos los archivos del ZIP."
+            echo "ERROR: No se encontro AndroidManifest.xml dentro del ZIP."
             exit 1
           fi
 
-          # Mover todo a la raiz si estaba en subcarpetas
           PROJ_DIR=$(dirname "$MANIFEST")
           if [ "$PROJ_DIR" != "." ]; then
             echo "Moviendo proyecto desde $PROJ_DIR a la raiz..."
             cp -r "$PROJ_DIR"/* .
           fi
 
-          # Restaurar imagenes si existen los .b64
+          # Restaurar imagenes en base64
           if [ -f "assets/images/items-opaque.png.b64" ]; then
             base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
             rm assets/images/items-opaque.png.b64
-          else
-            echo "Aviso: No se encontro items-opaque.png.b64"
           fi
 
           if [ -f "assets/images/art/kz.png.b64" ]; then
             mkdir -p assets/images/art
             base64 -d assets/images/art/kz.png.b64 > assets/images/art/kz.png
             rm assets/images/art/kz.png.b64
-          else
-            echo "Aviso: No se encontro kz.png.b64"
           fi
 
       - name: Descargar NDK ${{ env.NDK_VERSION }}
