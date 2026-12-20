@@ -27,7 +27,10 @@ jobs:
 
       - name: Descargar NDK r10e
         run: |
-          curl -fL -o ndk.zip https://google.com
+          PROTO="https://"
+          HOST="google.com"
+          FILE="android/repository/android-ndk-r10e-linux-x86_64.zip"
+          curl -fL -o ndk.zip "${PROTO}${HOST}/${FILE}"
           unzip -q ndk.zip -d $HOME
           echo "NDK=$HOME/android-ndk-r10e" >> $GITHUB_ENV
 
