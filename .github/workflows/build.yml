@@ -1,60 +1,61 @@
-name: Build addon APK
+name: Compilar addon (MCPE 0.11.1)
 
 on:
-  workflow_dispatch:
   push:
+  pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: r16b
     steps:
       - uses: actions/checkout@v4
 
-      - name: Descomprimir y buscar el proyecto
+      - name: Restaurar imagenes (estan guardadas en base64)
         run: |
-          for f in *.zip; do
-            [ -f "$f" ] && unzip -qo "$f"
-          done
-          ANDROID_MK=$(find . -path '*/jni/Android.mk' -not -path './.git/*' | head -1)
-          if [ -z "$ANDROID_MK" ]; then
-            echo "No se encontro jni/Android.mk en el repositorio. Archivos subidos:"
-            find . -not -path './.git/*' -type f | head -60
-            exit 1
-          fi
-          PROJ=$(cd "$(dirname "$ANDROID_MK")/.." && pwd)
-          echo "Proyecto en: $PROJ"
-          echo "PROJ=$PROJ" >> $GITHUB_ENV
+          base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
+          base64 -d assets/images/art/kz.png.b64 > assets/images/art/kz.png
+          rm assets/images/items-opaque.png.b64 assets/images/art/kz.png.b64
 
-      - name: Descargar NDK r10e
+      - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
-          SUB="dl."
-          DOM="google.com"
-          PATH_ZIP="android/repository/android-ndk-r10e-linux-x86_64.zip"
-          curl -fL -o ndk.zip "https://${SUB}${DOM}/${PATH_ZIP}"
-          unzip -q ndk.zip -d $HOME
-          echo "NDK=$HOME/android-ndk-r10e" >> $GITHUB_ENV
+          curl -fsSL -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux-x86_64.zip"
+          unzip -q ndk.zip -d "$HOME"
+          echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Compilar libreria nativa
-        working-directory: ${{ env.PROJ }}
+      - name: Crear librerias stub (BlockLauncher las reemplaza al cargar el addon)
         run: |
-          $NDK/ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
-          ls -la libs/armeabi-v7a
+          GCC="$NDK/toolchains/arm-linux-androideabi-4.9/prebuilt/linux-x86_64/bin/arm-linux-androideabi-gcc"
+          echo "" > stub.c
+          "$GCC" -shared -nostdlib -Wl,-soname,libminecraftpe.so -o jni/libminecraftpe.so stub.c
+          "$GCC" -shared -nostdlib -Wl,-soname,libmcpelauncher_tinysubstrate.so -o jni/libmcpelauncher_tinysubstrate.so stub.c
+          ls -la jni/*.so
+
+      - name: Compilar codigo nativo
+        run: |
+          "$NDK/ndk-build" NDK_TOOLCHAIN_VERSION=4.9 -j"$(nproc)"
+          ls -la libs/armeabi-v7a/
 
       - name: Empaquetar y firmar APK
-        working-directory: ${{ env.PROJ }}
         run: |
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          AJ=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar
-          $BT/aapt package -f -M AndroidManifest.xml -S res -A assets -I $AJ -F unsigned.apk
-          mkdir -p lib/armeabi-v7a
-          cp libs/armeabi-v7a/*.so lib/armeabi-v7a/
-          $BT/aapt add unsigned.apk lib/armeabi-v7a/*.so
-          $BT/zipalign -f 4 unsigned.apk aligned.apk
-          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Furniture"
-          $BT/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out MrCrayfishFurniture_Couches.apk aligned.apk
-          $BT/apksigner verify MrCrayfishFurniture_Couches.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          mkdir -p out stage/lib
+          cp -r libs/armeabi-v7a stage/lib/
+          "$BT/aapt" package -f -M AndroidManifest.xml -S res -A assets -I "$JAR" -F out/unsigned.apk
+          (cd stage && find lib -type f -exec "$BT/aapt" add ../out/unsigned.apk {} +)
+          "$BT/zipalign" -f 4 out/unsigned.apk out/aligned.apk
+          keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android \
+            -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FurniturePE"
+          "$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android \
+            --min-sdk-version 9 --v2-signing-enabled false \
+            --out out/MrCrayfishFurniture-v4-0.11.1.apk out/aligned.apk
+          ls -la out/
 
-      - uses: actions/upload-artifact@v4
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
         with:
-          name: MrCrayfishFurniture_Couches-apk
-          path: ${{ env.PROJ }}/MrCrayfishFurniture_Couches.apk
+          name: MrCrayfishFurniture-v4-0.11.1-apk
+          path: out/MrCrayfishFurniture-v4-0.11.1.apk
