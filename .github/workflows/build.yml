@@ -15,13 +15,21 @@ jobs:
 
       - name: Restaurar imagenes (estan guardadas en base64)
         run: |
+          # Si los archivos quedaron dentro de una subcarpeta, mueve todo a la raiz
+          if [ ! -f "AndroidManifest.xml" ]; then
+            SUBDIR=$(find . -maxdepth 2 -name "AndroidManifest.xml" -exec dirname {} \; | head -n 1)
+            if [ -n "$SUBDIR" ]; then
+              mv "$SUBDIR"/* "$SUBDIR"/.[!.]* . 2>/dev/null || true
+            fi
+          fi
+          mkdir -p assets/images/art
           base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
           base64 -d assets/images/art/kz.png.b64 > assets/images/art/kz.png
           rm assets/images/items-opaque.png.b64 assets/images/art/kz.png.b64
 
       - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
-          curl -fsSL -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux-x86_64.zip"
+          curl -fsSL -o ndk.zip "https://google.com{NDK_VERSION}-linux-x86_64.zip"
           unzip -q ndk.zip -d "$HOME"
           echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
