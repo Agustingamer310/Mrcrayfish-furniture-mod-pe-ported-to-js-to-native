@@ -60,15 +60,15 @@ jobs:
           MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
           if [ -z "$MANIFEST" ]; then
             MANIFEST="./AndroidManifest.xml"
-            NS_HOST="android.com"
-            NS_PATH="/apk/res/android"
+            NS_SUB="schemas"
+            NS_DOM="android.com"
             cat << EOF > "$MANIFEST"
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://${NS_HOST}${NS_PATH}"
+          <manifest xmlns:android="http://${NS_SUB}.${NS_DOM}/apk/res/android"
               package="com.agustingamer.furniture081"
               android:versionCode="1"
               android:versionName="1.0">
-              <uses-sdk android:minSdkVersion="9" android:targetSdkVersion="19" />
+              <uses-sdk android:minSdkVersion="9" android:targetSdkVersion="28" />
               <application android:label="@string/app_name" android:hasCode="false">
                   <meta-data android:name="net.zhuoweizhang.mcpelauncher.api.nativelibname" android:value="furniture081" />
               </application>
@@ -93,7 +93,7 @@ jobs:
           keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android \
             -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FurniturePE"
           "$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android \
-            --min-sdk-version 9 --v2-signing-enabled false \
+            --min-sdk-version 9 --v1-signing-enabled true --v2-signing-enabled true \
             --out out/MueblesPE-081-addon.apk out/aligned.apk
           ls -la out/
 
