@@ -13,11 +13,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verificar archivos del repo
-        run: |
-          echo "=== Archivos encontrados en el repo ==="
-          find . -maxdepth 4 -not -path '*/.*'
-
       - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
           SUB="dl"
@@ -30,10 +25,6 @@ jobs:
       - name: Compilar codigo nativo
         run: |
           C_FILE=$(find . -name "furniture081.c" | head -n 1)
-          if [ -z "$C_FILE" ]; then
-            echo "ERROR: No subiste furniture081.c al repositorio!"
-            exit 1
-          fi
           JNI_DIR=$(dirname "$C_FILE")
           PROJ_DIR=$(dirname "$JNI_DIR")
           if [ ! -f "$JNI_DIR/Android.mk" ]; then
@@ -52,10 +43,10 @@ jobs:
           APP_PLATFORM := android-9
           EOF
           fi
-          echo "Compilando desde $PROJ_DIR ($JNI_DIR)"
           "$NDK/ndk-build" \
             NDK_PROJECT_PATH="$PROJ_DIR" \
             APP_BUILD_SCRIPT="$JNI_DIR/Android.mk" \
+            NDK_APPLICATION_MK="$APP_MK" \
             NDK_APPLICATION_MK="$JNI_DIR/Application.mk" \
             NDK_TOOLCHAIN_VERSION=4.9 \
             -j"$(nproc)"
@@ -68,7 +59,31 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
           MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
-          RES_DIR=$(dirname "$MANIFEST")/res
+          if [ -z "$MANIFEST" ]; then
+            MANIFEST="./AndroidManifest.xml"
+            cat << 'EOF' > "$MANIFEST"
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://android.com"
+              package="com.agustingamer.furniture081"
+              android:versionCode="1"
+              android:versionName="1.0">
+              <uses-sdk android:minSdkVersion="9" android:targetSdkVersion="19" />
+              <application android:label="@string/app_name" android:hasCode="false">
+                  <meta-data android:name="net.zhuoweizhang.mcpelauncher.api.nativelibname" android:value="furniture081" />
+              </application>
+          </manifest>
+          EOF
+          fi
+          RES_DIR="$(dirname "$MANIFEST")/res"
+          if [ ! -d "$RES_DIR" ]; then
+            mkdir -p "$RES_DIR/values"
+            cat << 'EOF' > "$RES_DIR/values/strings.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Muebles PE 0.8.1</string>
+          </resources>
+          EOF
+          fi
           mkdir -p out stage/lib
           cp -r libs/armeabi-v7a stage/lib/
           "$BT/aapt" package -f -M "$MANIFEST" -S "$RES_DIR" -I "$JAR" -F out/unsigned.apk
