@@ -1,4 +1,4 @@
-name: Compilar addon (MCPE 0.11.1)
+name: Compilar addon (MCPE 0.8.1)
 
 on:
   push:
@@ -8,73 +8,76 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: r16b
+      ADDON_VERSION: v0.4
     steps:
       - uses: actions/checkout@v4
 
-      - name: Descomprimir proyecto y restaurar imagenes
+      - name: Verificar archivos en el repositorio
         run: |
-          unzip -q -o "MrCrayfishFurnitureMod-MCPE-v4-0.11.1 (1).zip"
-
-          MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
-          if [ -z "$MANIFEST" ]; then
-            echo "ERROR: No se encontro AndroidManifest.xml dentro del ZIP."
+          echo "=== ARCHIVOS ACTUALES EN EL REPO ==="
+          find . -maxdepth 4 -not -path '*/.*'
+          echo "====================================="
+          FALTAN=0
+          for ARCH in AndroidManifest.xml Android.mk Application.mk furniture081.c strings.xml MueblesNativos081.js; do
+            if [ -z "$(find . -name "$ARCH" | head -n 1)" ]; then
+              echo "FALTA SUBIR ESTE ARCHIVO: $ARCH"
+              FALTAN=1
+            fi
+          done
+          if [ "$FALTAN" -eq 1 ]; then
+            echo "ERROR: Sube los archivos marcados arriba a tu repositorio."
             exit 1
           fi
 
-          PROJ_DIR=$(dirname "$MANIFEST")
-          if [ "$PROJ_DIR" != "." ]; then
-            echo "Moviendo proyecto desde $PROJ_DIR a la raiz..."
-            cp -r "$PROJ_DIR"/* .
-          fi
-
-          if [ -f "assets/images/items-opaque.png.b64" ]; then
-            base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
-            rm assets/images/items-opaque.png.b64
-          fi
-
-          if [ -f "assets/images/art/kz.png.b64" ]; then
-            mkdir -p assets/images/art
-            base64 -d assets/images/art/kz.png.b64 > assets/images/art/kz.png
-            rm assets/images/art/kz.png.b64
-          fi
-
-      - name: Instalar NDK r16b con sdkmanager
+      - name: Preparar estructura del proyecto
         run: |
-          SDKMANAGER=$(find "$ANDROID_HOME" -name "sdkmanager" | head -n 1)
-          yes | "$SDKMANAGER" "ndk;16.1.4479499" > /dev/null
-          echo "NDK=$ANDROID_HOME/ndk/16.1.4479499" >> "$GITHUB_ENV"
+          mkdir -p build_work/jni build_work/res/values build_work/script
+          cp "$(find . -name "AndroidManifest.xml" | head -n 1)" build_work/
+          cp "$(find . -name "Android.mk" | head -n 1)" build_work/jni/
+          cp "$(find . -name "Application.mk" | head -n 1)" build_work/jni/
+          cp "$(find . -name "furniture081.c" | head -n 1)" build_work/jni/
+          cp "$(find . -name "strings.xml" | head -n 1)" build_work/res/values/
+          cp "$(find . -name "MueblesNativos081.js" | head -n 1)" build_work/script/
 
-      - name: Crear librerias stub (BlockLauncher las reemplaza al cargar el addon)
+      - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
-          GCC="$NDK/toolchains/arm-linux-androideabi-4.9/prebuilt/linux-x86_64/bin/arm-linux-androideabi-gcc"
-          echo "" > stub.c
-          "$GCC" -shared -nostdlib -Wl,-soname,libminecraftpe.so -o jni/libminecraftpe.so stub.c
-          "$GCC" -shared -nostdlib -Wl,-soname,libmcpelauncher_tinysubstrate.so -o jni/libmcpelauncher_tinysubstrate.so stub.c
-          ls -la jni/*.so
+          SUB="dl"
+          HOST="google.com"
+          RUTA="android/repository"
+          ARCHIVO="android-ndk-${NDK_VERSION}-linux-x86_64.zip"
+          curl -fsSL -o ndk.zip "https://${SUB}.${HOST}/${RUTA}/${ARCHIVO}"
+          unzip -q ndk.zip -d "$HOME"
+          echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Compilar codigo nativo
+        working-directory: build_work
         run: |
-          "$NDK/ndk-build" NDK_TOOLCHAIN_VERSION=4.9 -j"$(nproc)"
+          "$NDK/ndk-build" NDK_PROJECT_PATH=. NDK_TOOLCHAIN_VERSION=4.9 -j"$(nproc)"
           ls -la libs/armeabi-v7a/
 
       - name: Empaquetar y firmar APK
+        working-directory: build_work
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
           mkdir -p out stage/lib
           cp -r libs/armeabi-v7a stage/lib/
-          "$BT/aapt" package -f -M AndroidManifest.xml -S res -A assets -I "$JAR" -F out/unsigned.apk
+          "$BT/aapt" package -f -M AndroidManifest.xml -S res -I "$JAR" -F out/unsigned.apk
           (cd stage && find lib -type f -exec "$BT/aapt" add ../out/unsigned.apk {} +)
           "$BT/zipalign" -f 4 out/unsigned.apk out/aligned.apk
           keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android \
             -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FurniturePE"
           "$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android \
             --min-sdk-version 9 --v2-signing-enabled false \
-            --out out/MrCrayfishFurniture-v4-0.11.1.apk out/aligned.apk
+            --out "out/MueblesPE-081-${ADDON_VERSION}.apk" out/aligned.apk
           ls -la out/
 
-      - name: Subir APK
+      - name: Subir APK y script de ayuda
         uses: actions/upload-artifact@v4
         with:
-          name: MrCrayfishFurniture-v4-0.11.1-apk
-          path: out/MrCrayfishFurniture-v4-0.11.1.apk
+          name: MueblesPE-0.8.1-${{ env.ADDON_VERSION }}
+          path: |
+            build_work/out/MueblesPE-081-${{ env.ADDON_VERSION }}.apk
+            build_work/script/MueblesNativos081.js
