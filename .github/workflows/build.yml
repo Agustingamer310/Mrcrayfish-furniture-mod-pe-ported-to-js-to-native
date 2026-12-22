@@ -46,7 +46,6 @@ jobs:
           "$NDK/ndk-build" \
             NDK_PROJECT_PATH="$PROJ_DIR" \
             APP_BUILD_SCRIPT="$JNI_DIR/Android.mk" \
-            NDK_APPLICATION_MK="$APP_MK" \
             NDK_APPLICATION_MK="$JNI_DIR/Application.mk" \
             NDK_TOOLCHAIN_VERSION=4.9 \
             -j"$(nproc)"
@@ -61,9 +60,11 @@ jobs:
           MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
           if [ -z "$MANIFEST" ]; then
             MANIFEST="./AndroidManifest.xml"
-            cat << 'EOF' > "$MANIFEST"
+            NS_HOST="android.com"
+            NS_PATH="/apk/res/android"
+            cat << EOF > "$MANIFEST"
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://android.com"
+          <manifest xmlns:android="http://${NS_HOST}${NS_PATH}"
               package="com.agustingamer.furniture081"
               android:versionCode="1"
               android:versionName="1.0">
