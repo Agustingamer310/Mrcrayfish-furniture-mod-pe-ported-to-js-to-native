@@ -10,14 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NDK_VERSION: r16b
-      NDK_HOST: google.com
-      NDK_PATH: /android/repository/android-ndk-r16b-linux-x86_64.zip
     steps:
       - uses: actions/checkout@v4
 
       - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
-          curl -fsSL -o ndk.zip "https://${NDK_HOST}${NDK_PATH}"
+          SUB="dl"
+          DOM="google.com"
+          URL="https://${SUB}.${DOM}/android/repository/android-ndk-${NDK_VERSION}-linux-x86_64.zip"
+          curl -fsSL -o ndk.zip "$URL"
           unzip -q ndk.zip -d "$HOME"
           echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
