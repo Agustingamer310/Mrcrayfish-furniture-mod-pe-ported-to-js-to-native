@@ -15,112 +15,35 @@ jobs:
 
       - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
-          SUB="dl"
-          DOM="google.com"
-          URL="https://${SUB}.${DOM}/android/repository/android-ndk-${NDK_VERSION}-linux-x86_64.zip"
-          curl -fsSL -o ndk.zip "$URL"
+          curl -fsSL -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux-x86_64.zip"
           unzip -q ndk.zip -d "$HOME"
           echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Compilar codigo nativo
         run: |
-          C_FILE=$(find . -name "furniture081.c" | head -n 1)
-          JNI_DIR=$(dirname "$C_FILE")
-          PROJ_DIR=$(dirname "$JNI_DIR")
-          if [ ! -f "$JNI_DIR/Android.mk" ]; then
-            cat << 'EOF' > "$JNI_DIR/Android.mk"
-          LOCAL_PATH := $(call my-dir)
-          include $(CLEAR_VARS)
-          LOCAL_MODULE := furniture081
-          LOCAL_SRC_FILES := furniture081.c
-          LOCAL_LDLIBS := -llog -ldl
-          include $(BUILD_SHARED_LIBRARY)
-          EOF
-          fi
-          if [ ! -f "$JNI_DIR/Application.mk" ]; then
-            cat << 'EOF' > "$JNI_DIR/Application.mk"
-          APP_ABI := armeabi-v7a
-          APP_PLATFORM := android-9
-          EOF
-          fi
-          "$NDK/ndk-build" \
-            NDK_PROJECT_PATH="$PROJ_DIR" \
-            APP_BUILD_SCRIPT="$JNI_DIR/Android.mk" \
-            NDK_APPLICATION_MK="$JNI_DIR/Application.mk" \
-            NDK_TOOLCHAIN_VERSION=4.9 \
-            -j"$(nproc)"
-          mkdir -p libs/armeabi-v7a
-          cp -f "$PROJ_DIR"/libs/armeabi-v7a/*.so libs/armeabi-v7a/ 2>/dev/null || true
+          "$NDK/ndk-build" NDK_TOOLCHAIN_VERSION=4.9 -j"$(nproc)"
           ls -la libs/armeabi-v7a/
 
       - name: Empaquetar y firmar APK
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
-          MANIFEST="./AndroidManifest.xml"
-          NS_SUB="schemas"
-          NS_DOM="android.com"
-          cat << EOF > "$MANIFEST"
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://${NS_SUB}.${NS_DOM}/apk/res/android"
-              package="com.agustingamer.furniture081"
-              android:versionCode="3"
-              android:versionName="1.2">
-              <uses-sdk android:minSdkVersion="9" android:targetSdkVersion="28" />
-              <uses-permission android:name="net.zhuoweizhang.mcpelauncher.ADDON" />
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-              <application android:label="@string/app_name" android:hasCode="false">
-                  <meta-data android:name="net.zhuoweizhang.mcpelauncher.api.nativelibname" android:value="furniture081" />
-              </application>
-          </manifest>
-          EOF
-          RES_DIR="./res"
-          mkdir -p "$RES_DIR/values"
-          cat << 'EOF' > "$RES_DIR/values/strings.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="app_name">Muebles PE 0.8.1</string>
-          </resources>
-          EOF
-          mkdir -p out stage/lib script
+          mkdir -p out stage/lib
           cp -r libs/armeabi-v7a stage/lib/
-          cat << 'EOF' > script/MueblesNativos081.js
-          var MUEBLES = [200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219];
-          function newLevel() {
-              clientMessage("Muebles 0.8.1: escribe /muebles o /mano 200");
-              for (var i = 0; i < MUEBLES.length; i++) {
-                  try { Player.addItemCreativeInv(MUEBLES[i], 64, 0); } catch (e) {}
-              }
-          }
-          function procCmd(cmd) {
-              var p = cmd.split(" ");
-              if (p[0] == "muebles") {
-                  for (var i = 0; i < MUEBLES.length; i++) {
-                      try { Player.addItemInventory(MUEBLES[i], 16, 0); } catch (e) {}
-                  }
-                  clientMessage("Muebles entregados (IDs 200-219)");
-              }
-              if (p[0] == "mano") {
-                  var id = p.length > 1 ? parseInt(p[1]) : 200;
-                  Entity.setCarriedItem(getPlayerEnt(), id, 16, 0);
-                  clientMessage("En mano ID: " + id);
-              }
-          }
-          EOF
-          "$BT/aapt" package -f -M "$MANIFEST" -S "$RES_DIR" -I "$JAR" -F out/unsigned.apk
+          "$BT/aapt" package -f -M AndroidManifest.xml -S res -I "$JAR" -F out/unsigned.apk
           (cd stage && find lib -type f -exec "$BT/aapt" add ../out/unsigned.apk {} +)
           "$BT/zipalign" -f 4 out/unsigned.apk out/aligned.apk
           keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android \
             -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FurniturePE"
           "$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android \
-            --min-sdk-version 9 --v1-signing-enabled true --v2-signing-enabled true \
-            --out out/MueblesPE-081-addon.apk out/aligned.apk
+            --min-sdk-version 9 --v2-signing-enabled false \
+            --out out/MueblesPE-081-v0.4.apk out/aligned.apk
           ls -la out/
 
       - name: Subir APK y script de ayuda
         uses: actions/upload-artifact@v4
         with:
-          name: MueblesPE-0.8.1
+          name: MueblesPE-0.8.1-v0.4
           path: |
-            out/MueblesPE-081-addon.apk
+            out/MueblesPE-081-v0.4.apk
             script/MueblesNativos081.js
