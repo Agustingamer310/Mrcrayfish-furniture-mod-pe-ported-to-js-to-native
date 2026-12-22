@@ -24,20 +24,24 @@ jobs:
           unzip -q ndk.zip -d "$HOME"
           echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Localizar carpeta del proyecto
+      - name: Preparar estructura del proyecto
         run: |
-          PROJECT_DIR=$(dirname "$(find . -maxdepth 3 -name "AndroidManifest.xml" | head -n 1)")
-          echo "Carpeta detectada: $PROJECT_DIR"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          mkdir -p build_work/jni build_work/res/values build_work/script
+          cp "$(find . -name "AndroidManifest.xml" | head -n 1)" build_work/
+          cp "$(find . -name "Android.mk" | head -n 1)" build_work/jni/
+          cp "$(find . -name "Application.mk" | head -n 1)" build_work/jni/
+          cp "$(find . -name "furniture081.c" | head -n 1)" build_work/jni/
+          cp "$(find . -name "strings.xml" | head -n 1)" build_work/res/values/
+          cp "$(find . -name "MueblesNativos081.js" | head -n 1)" build_work/script/
 
       - name: Compilar codigo nativo
-        working-directory: ${{ env.PROJECT_DIR }}
+        working-directory: build_work
         run: |
           "$NDK/ndk-build" NDK_PROJECT_PATH=. NDK_TOOLCHAIN_VERSION=4.9 -j"$(nproc)"
           ls -la libs/armeabi-v7a/
 
       - name: Empaquetar y firmar APK
-        working-directory: ${{ env.PROJECT_DIR }}
+        working-directory: build_work
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
@@ -58,5 +62,5 @@ jobs:
         with:
           name: MueblesPE-0.8.1-${{ env.ADDON_VERSION }}
           path: |
-            ${{ env.PROJECT_DIR }}/out/MueblesPE-081-${{ env.ADDON_VERSION }}.apk
-            ${{ env.PROJECT_DIR }}/script/MueblesNativos081.js
+            build_work/out/MueblesPE-081-${{ env.ADDON_VERSION }}.apk
+            build_work/script/MueblesNativos081.js
