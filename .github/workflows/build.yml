@@ -16,10 +16,11 @@ jobs:
 
       - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
+          SUB="dl"
           HOST="google.com"
           RUTA="android/repository"
           ARCHIVO="android-ndk-${NDK_VERSION}-linux-x86_64.zip"
-          curl -fsSL -o ndk.zip "https://${HOST}/${RUTA}/${ARCHIVO}"
+          curl -fsSL -o ndk.zip "https://${SUB}.${HOST}/${RUTA}/${ARCHIVO}"
           unzip -q ndk.zip -d "$HOME"
           echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
