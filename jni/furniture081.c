@@ -1,118 +1,126 @@
 /*
- * Muebles nativos para Minecraft PE 0.8.1 + BlockLauncher 1.6.11
- * Escribe diagnostico en /sdcard/muebles_log.txt
+ * Muebles nativos para Minecraft PE 0.8.1 + BlockLauncher 1.6.11   (v0.4)
+ *
+ * Idea: NO se hereda de ninguna clase del juego. Todo se hace llamando por nombre
+ * a funciones exportadas de libminecraftpe.so y enganchando unas pocas.
+ *
+ *   - Bloques:   se crean Tile normales con el constructor del propio juego.
+ *   - Dibujo:    se engancha TileRenderer::tesselateInWorld y se dibujan varias cajas.
+ *   - Giro:      se engancha TileItem::useOn; al colocar un mueble se guarda en su
+ *                dato (0..3) hacia donde mira el jugador (Mob::getViewVector).
+ *   - Uniones:   al dibujar se lee el mundo (Level::getTile / getData). El mundo se
+ *                obtiene enganchando el constructor de TileRenderer y SOLO se usa si
+ *                su vtable es la de Level / ServerLevel / MultiPlayerLevel.
+ *   - Colores:   se copia la textura (24 bytes, justo despues del vptr del Tile) obtenida
+ *                con Tile::getTextureUVCoordinateSet. Se autocomprueba al inicio.
+ *   - Textos:    se arman a mano con el formato interno de std::string del juego.
+ *
+ * Cada funcion extra se APAGA sola si algo no cuadra. Log: adb logcat -s FurniturePE081
  */
-#define _GNU_SOURCE
 #include <dlfcn.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <android/log.h>
 
 #define TAG "FurniturePE081"
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define EXPORT __attribute__((visibility("default")))
+#define TEX_BYTES 24     /* sizeof(TextureUVCoordinateSet), visto en el constructor de Tile */
+#define TEX_OFFSET 4     /* posicion dentro del Tile (justo despues del vptr)                */
 
-static void log_msg(const char* fmt, ...) {
-	char buf[512];
-	FILE* f;
-	va_list ap;
-	va_start(ap, fmt);
-	vsnprintf(buf, sizeof(buf), fmt, ap);
-	va_end(ap);
-	__android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
-	f = fopen("/sdcard/muebles_log.txt", "a");
-	if (!f) f = fopen("/storage/emulated/0/muebles_log.txt", "a");
-	if (f) {
-		fprintf(f, "%s\n", buf);
-		fclose(f);
-	}
-}
+typedef struct { float x1, y1, z1, x2, y2, z2; } Box;
+enum { T_TABLE, T_CHAIR, T_COFFEE, T_CABINET, T_SOFA, T_LAMP, T_OVEN, T_HOOD, T_HEDGE };
 
 typedef struct {
-	float u0, v0, u1, v1;
-	int texW, texH;
-} TexUV;
-
-typedef struct {
-	float x1, y1, z1, x2, y2, z2;
-} Box;
-
-enum { DIR_UP = 0, DIR_DOWN = 1, DIR_LEFT = 2, DIR_RIGHT = 3 };
-
-enum {
-	R_CHAIR = 1, R_TABLE, R_COFFEE, R_CABINET, R_BEDSIDE,
-	R_COUCH, R_LAMP, R_OVEN, R_OVEN_TOP, R_HEDGE
-};
-
-typedef struct {
-	int id;
-	const char* desc;
-	const char* name;
-	int baseTileId;
-	int baseTileData;
-	int material;
-	float light;
-	int renderType;
-	Box bounds;
+	int id; const char* desc; const char* name;
+	const char* tex0; int idx0;   /* textura 0 (principal)                       */
+	const char* tex1; int idx1;   /* textura 1 (NULL si no se usa)               */
+	const char* tex2; int idx2;   /* textura 2 (NULL si no se usa)               */
+	const char* tex3; int idx3;   /* textura 3 (NULL si no se usa)               */
+	int material;          /* 0 madera, 1 piedra, 2 tela, 3 hojas */
+	float light;           /* 0 = sin luz */
+	int type;
+	Box bounds;            /* caja de colision / seleccion (simetrica: no depende del giro) */
 	void* tile;
+	int multi;             /* 1 = usa varias texturas al dibujar */
+	unsigned char blob[4][TEX_BYTES];
 } Furn;
 
+/* Texturas por pieza (las mismas que usa MrCrayfishFurnitureModPE.js):
+ *  mesas / sillas / mesas de centro: 0 = tablero, asiento     1 = patas
+ *  armario y mesita de noche:        0 = cuerpo (abedul)  1 = puerta (abeto)  2 = manijas (hierro)
+ *  lampara:                          0 = pantalla (cuarzo) 1 = poste y base (lana blanca)
+ *  horno:                            0 = cuerpo y respaldo (cuarzo)  1 = quemadores (obsidiana)  2 = puerta (piedra)
+ *  campana:                          0 = base (losa)  1 = tapa (piedra)  2 = tunel (piedra luminosa)  3 = luz (obsidiana)
+ *  setos / sofas:                    0 = todo
+ */
 static Furn furn[] = {
-	{200, "furn_table_wood",    "Mesa de madera",           5,   0, 0, 0.0f, R_TABLE,    {0,0,0,1,1,1}, NULL},
-	{201, "furn_table_stone",   "Mesa de piedra",           4,   0, 1, 0.0f, R_TABLE,    {0,0,0,1,1,1}, NULL},
-	{202, "furn_chair_wood",    "Silla de madera",          5,   0, 0, 0.0f, R_CHAIR,    {0.1f,0,0.1f,0.9f,1.2f,0.9f}, NULL},
-	{203, "furn_chair_stone",   "Silla de piedra",          4,   0, 1, 0.0f, R_CHAIR,    {0.1f,0,0.1f,0.9f,1.2f,0.9f}, NULL},
-	{204, "furn_coffee_wood",   "Mesa de centro de madera", 5,   0, 0, 0.0f, R_COFFEE,   {0,0,0,1,0.5f,1}, NULL},
-	{205, "furn_coffee_stone",  "Mesa de centro de piedra", 4,   0, 1, 0.0f, R_COFFEE,   {0,0,0,1,0.5f,1}, NULL},
-	{206, "furn_cabinet",       "Armario",                  5,   2, 0, 0.0f, R_CABINET,  {0,0,0,1,1,1}, NULL},
-	{207, "furn_sofa_white",    "Sofa blanco",              35,  0, 2, 0.0f, R_COUCH,    {0,0,0,1,1.2f,1}, NULL},
-	{208, "furn_sofa_green",    "Sofa verde",               35, 13, 2, 0.0f, R_COUCH,    {0,0,0,1,1.2f,1}, NULL},
-	{209, "furn_sofa_brown",    "Sofa cafe",                35, 12, 2, 0.0f, R_COUCH,    {0,0,0,1,1.2f,1}, NULL},
-	{210, "furn_sofa_red",      "Sofa rojo",                35, 14, 2, 0.0f, R_COUCH,    {0,0,0,1,1.2f,1}, NULL},
-	{211, "furn_sofa_black",    "Sofa negro",               35, 15, 2, 0.0f, R_COUCH,    {0,0,0,1,1.2f,1}, NULL},
-	{212, "furn_lamp",          "Lampara",                  35,  0, 0, 1.0f, R_LAMP,     {0.1f,0,0.1f,0.9f,0.9f,0.9f}, NULL},
-	{213, "furn_oven",          "Horno",                    42,  0, 3, 0.0f, R_OVEN,     {0,0,0,1,1,1}, NULL},
-	{214, "furn_oven_top",      "Campana extractora",       42,  0, 3, 0.8f, R_OVEN_TOP, {0,0,0,1,1,1}, NULL},
-	{215, "furn_bedside",       "Mesita de noche",          5,   2, 0, 0.0f, R_BEDSIDE,  {0,0,0,1,1,1}, NULL},
-	{216, "furn_hedge_oak",     "Seto de roble",            18,  0, 0, 0.0f, R_HEDGE,    {0.1875f,0,0.1875f,0.8125f,1,0.8125f}, NULL},
-	{217, "furn_hedge_spruce",  "Seto de abeto",            18,  1, 0, 0.0f, R_HEDGE,    {0.1875f,0,0.1875f,0.8125f,1,0.8125f}, NULL},
-	{218, "furn_hedge_birch",   "Seto de abedul",           18,  2, 0, 0.0f, R_HEDGE,    {0.1875f,0,0.1875f,0.8125f,1,0.8125f}, NULL},
-	{219, "furn_hedge_jungle",  "Seto de jungla",           18,  3, 0, 0.0f, R_HEDGE,    {0.1875f,0,0.1875f,0.8125f,1,0.8125f}, NULL}
+	{200, "furn_table_wood",   "Mesa de madera",           "planks",      0, "log",         0, NULL, 0, NULL, 0, 0, 0.0f, T_TABLE,   {0,0,0,1,1,1},                NULL, 0, {{0}}},
+	{201, "furn_table_stone",  "Mesa de piedra",           "stone",       0, "cobblestone", 0, NULL, 0, NULL, 0, 1, 0.0f, T_TABLE,   {0,0,0,1,1,1},                NULL, 0, {{0}}},
+	{202, "furn_chair_wood",   "Silla de madera",          "planks",      0, "log",         0, NULL, 0, NULL, 0, 0, 0.0f, T_CHAIR,   {0.1f,0,0.1f,0.9f,1.2f,0.9f}, NULL, 0, {{0}}},
+	{203, "furn_chair_stone",  "Silla de piedra",          "stone",       0, "cobblestone", 0, NULL, 0, NULL, 0, 1, 0.0f, T_CHAIR,   {0.1f,0,0.1f,0.9f,1.2f,0.9f}, NULL, 0, {{0}}},
+	{204, "furn_coffee_wood",  "Mesa de centro de madera", "planks",      0, "log",         0, NULL, 0, NULL, 0, 0, 0.0f, T_COFFEE,  {0,0,0,1,0.5f,1},             NULL, 0, {{0}}},
+	{205, "furn_coffee_stone", "Mesa de centro de piedra", "stone",       0, "cobblestone", 0, NULL, 0, NULL, 0, 1, 0.0f, T_COFFEE,  {0,0,0,1,0.5f,1},             NULL, 0, {{0}}},
+	{206, "furn_cabinet",      "Armario",                  "planks",      2, "planks",      1, "iron_block", 0, NULL, 0, 0, 0.0f, T_CABINET, {0,0,0,1,1,1},          NULL, 0, {{0}}},
+	{207, "furn_sofa_white",   "Sofa blanco",              "wool",        0, NULL,          0, NULL, 0, NULL, 0, 2, 0.0f, T_SOFA,    {0,0,0,1,1.2f,1},             NULL, 0, {{0}}},
+	{208, "furn_sofa_green",   "Sofa verde",               "wool",       13, NULL,          0, NULL, 0, NULL, 0, 2, 0.0f, T_SOFA,    {0,0,0,1,1.2f,1},             NULL, 0, {{0}}},
+	{209, "furn_sofa_brown",   "Sofa marron",              "wool",       12, NULL,          0, NULL, 0, NULL, 0, 2, 0.0f, T_SOFA,    {0,0,0,1,1.2f,1},             NULL, 0, {{0}}},
+	{210, "furn_sofa_red",     "Sofa rojo",                "wool",       14, NULL,          0, NULL, 0, NULL, 0, 2, 0.0f, T_SOFA,    {0,0,0,1,1.2f,1},             NULL, 0, {{0}}},
+	{211, "furn_sofa_black",   "Sofa negro",               "wool",       15, NULL,          0, NULL, 0, NULL, 0, 2, 0.0f, T_SOFA,    {0,0,0,1,1.2f,1},             NULL, 0, {{0}}},
+	{212, "furn_lamp",         "Lampara",                  "quartz_block", 1, "wool",       0, NULL, 0, NULL, 0, 0, 1.0f, T_LAMP,    {0.1f,0,0.1f,0.9f,0.9f,0.9f}, NULL, 0, {{0}}},
+	{213, "furn_bedside",      "Mesita de noche",          "planks",      2, "planks",      1, "iron_block", 0, NULL, 0, 0, 0.0f, T_CABINET, {0,0,0,1,1,1},          NULL, 0, {{0}}},
+	{214, "furn_oven",         "Horno",                    "quartz_block", 1, "obsidian",   0, "stone", 0, NULL, 0, 1, 0.0f, T_OVEN,    {0,0,0,1,1.1875f,1},          NULL, 0, {{0}}},
+	{215, "furn_hood",         "Campana de horno",         "stone_slab",  0, "stone",       0, "glowstone", 0, "obsidian", 0, 1, 0.0f, T_HOOD, {0,0,0,1,1,1},        NULL, 0, {{0}}},
+	{216, "furn_hedge_oak",    "Seto de roble",            "leaves",      4, NULL,          0, NULL, 0, NULL, 0, 3, 0.0f, T_HEDGE,   {0,0,0,1,1,1},                NULL, 0, {{0}}},
+	{217, "furn_hedge_spruce", "Seto de abeto",            "leaves",      5, NULL,          0, NULL, 0, NULL, 0, 3, 0.0f, T_HEDGE,   {0,0,0,1,1,1},                NULL, 0, {{0}}},
+	{218, "furn_hedge_birch",  "Seto de abedul",           "leaves",      6, NULL,          0, NULL, 0, NULL, 0, 3, 0.0f, T_HEDGE,   {0,0,0,1,1,1},                NULL, 0, {{0}}},
+	{219, "furn_hedge_jungle", "Seto de jungla",           "leaves",      7, NULL,          0, NULL, 0, NULL, 0, 3, 0.0f, T_HEDGE,   {0,0,0,1,1,1},                NULL, 0, {{0}}}
 };
 #define NFURN ((int)(sizeof(furn) / sizeof(furn[0])))
+#define ID_TABLE_A 200
+#define ID_TABLE_B 201
+#define ID_COFFEE_A 204
+#define ID_COFFEE_B 205
+#define ID_SOFA_A 207
+#define ID_SOFA_B 211
+#define ID_HEDGE_A 216
+#define ID_HEDGE_B 219
 
+static Furn* furn_by_id(int id) { int i; for (i = 0; i < NFURN; i++) if (furn[i].id == id) return &furn[i]; return NULL; }
+static int is_rotatable(int id) {
+	Furn* f = furn_by_id(id);
+	return f && (f->type == T_CHAIR || f->type == T_CABINET || f->type == T_SOFA || f->type == T_OVEN || f->type == T_HOOD);
+}
+
+/* ---- std::string de libstdc++ (COW): un puntero a los caracteres; antes van
+ *      {longitud, capacidad, referencias}. Referencias enormes = el juego nunca la libera. */
 typedef struct { unsigned length; unsigned capacity; int refcount; char data[96]; } FakeRep;
-
 static char* make_str(const char* s) {
 	FakeRep* r = (FakeRep*)calloc(1, sizeof(FakeRep));
-	size_t n = strlen(s);
-	if (n > 90) n = 90;
-	r->length = (unsigned)n;
-	r->capacity = (unsigned)n;
-	r->refcount = 0x3fffffff;
+	size_t n = strlen(s); if (n > 90) n = 90;
+	r->length = (unsigned)n; r->capacity = (unsigned)n; r->refcount = 0x3fffffff;
 	memcpy(r->data, s, n);
 	return r->data;
 }
 
-typedef void*  (*F_TileCtorStr)(void* self, int id, char** name, void* material);
-typedef void*  (*F_TileItemCtor)(void* self, int id);
-typedef void*  (*F_SetFloat)(void* self, float v);
-typedef void*  (*F_SetInt)(void* self, int v);
-typedef void*  (*F_SetPtr)(void* self, const void* p);
-typedef void*  (*F_SetShape)(void* self, float, float, float, float, float, float);
-typedef int    (*F_Tess)(void* self, void* tile, int x, int y, int z);
-typedef void   (*F_Init)(void* a, void* b);
-typedef void   (*F_I18n)(char** ret, char** key);
-typedef void   (*F_Hook)(void* target, void* replacement, void** original);
-typedef void   (*F_SetPlacedBy)(void* self, void* level, int x, int y, int z, void* mob);
-typedef int    (*F_GetTile)(void* level, int x, int y, int z);
-typedef int    (*F_GetData)(void* level, int x, int y, int z);
-typedef int    (*F_SetData)(void* level, int x, int y, int z, int data, int flags);
-typedef TexUV* (*F_GetTex)(TexUV* ret, void* tile, int side, int data);
-typedef void   (*F_InvSetup)(void* self);
-typedef void*  (*F_ItemInstCtor)(void* self, int id, int count, int aux);
-typedef int    (*F_AddItem)(void* container, void* itemInst);
+/* ---- funciones del juego ---- */
+typedef void* (*F_TileCtorStr)(void*, int, char**, void*);
+typedef void* (*F_TileItemCtor)(void*, int);
+typedef void* (*F_SetFloat)(void*, float);
+typedef void* (*F_SetInt)(void*, int);
+typedef void* (*F_SetPtr)(void*, const void*);
+typedef void* (*F_SetShape)(void*, float, float, float, float, float, float);
+typedef int   (*F_Tess)(void*, void*, int, int, int);
+typedef void  (*F_Init)(void*, void*);
+typedef void  (*F_I18n)(char**, char**);
+typedef void  (*F_Hook)(void*, void*, void**);
+typedef int   (*F_LvlGet)(void*, int, int, int);
+typedef void  (*F_LvlSetData)(void*, int, int, int, int);
+typedef void  (*F_ViewVec)(void*, void*, float);
+typedef void  (*F_GetTexUV)(void*, void*, char**, int);   /* (ret, this, nombre, indice) */
+typedef void* (*F_TRCtor)(void*, void*);
+typedef int   (*F_UseOn)(void*, void*, void*, void*, int, int, int, int, float, float, float);
 
 static void* hMc = NULL;
 static F_TileCtorStr   tileCtorStr;
@@ -121,442 +129,134 @@ static F_SetFloat      tileSetDestroyTime, tileSetLightEmission;
 static F_SetInt        tileSetLightBlock;
 static F_SetPtr        tileSetSound, tileSetDescId;
 static F_SetShape      tileSetShape;
-static F_Tess          tessBlock;
-static F_Tess          origTessInWorld;
+static F_Tess          tessBlock, origTessInWorld;
 static F_Init          origInitTiles, origInitItems;
 static F_I18n          origI18nGet;
-static F_SetPlacedBy   origSetPlacedBy;
-static F_GetTile       levelGetTile;
-static F_GetData       levelGetData;
-static F_SetData       levelSetData;
-static F_GetTex        tileGetTexture;
-static F_InvSetup      origInvSetupDefault;
-static F_ItemInstCtor  itemInstCtor;
-static F_AddItem       fillingAddItem;
-
+static F_LvlGet        lvlGetTile, lvlGetData;
+static F_LvlSetData    lvlSetDataAndUpdate;
+static F_ViewVec       mobViewVector;
+static F_GetTexUV      tileGetTexUV;
+static F_TRCtor        origTRCtor;
+static F_UseOn         origUseOn;
 static void**          arrTiles;
 static void**          arrItems;
 static unsigned char*  arrSolid;
 static unsigned char*  arrTranslucent;
-static void* matWood; static void* matStone; static void* matCloth; static void* matMetal;
-static void* sndWood; static void* sndStone; static void* sndCloth; static void* sndMetal;
+static void* matWood; static void* matStone; static void* matCloth; static void* matLeaves;
+static void* sndWood; static void* sndStone; static void* sndCloth; static void* sndGrass;
+static void* vtLevel[3]; static int nvtLevel = 0;
 
-static int tilesDone = 0;
-static int initDone = 0;
-static void* customVtable = NULL;
+static int tilesDone = 0, itemsDone = 0, initDone = 0;
+static int featTexture = 0;     /* colores de textura verificados */
+static int featLevelRead = 0;   /* se puede leer el mundo al dibujar */
+static int featRotate = 0;      /* se puede girar al colocar */
 
 static void* sym(const char* name) {
 	void* p = dlsym(hMc, name);
-	if (!p) log_msg("FALTA simbolo: %s", name);
+	if (!p) LOG("FALTA simbolo: %s", name);
 	return p;
 }
 
-static F_Hook find_hook_fn(void) {
-	const char* libs[] = {
-		"libmcpelauncher_tinysubstrate.so",
-		"libmcpelauncher.so",
-		"libsubstrate.so",
-		NULL
-	};
-	int i;
-	void* fn = dlsym(RTLD_DEFAULT, "MSHookFunction");
-	if (fn) {
-		log_msg("MSHookFunction via RTLD_DEFAULT (%p)", fn);
-		return (F_Hook)fn;
-	}
-	for (i = 0; libs[i] != NULL; i++) {
-		void* h = dlopen(libs[i], RTLD_NOW | RTLD_GLOBAL);
-		if (h) {
-			fn = dlsym(h, "MSHookFunction");
-			if (fn) {
-				log_msg("MSHookFunction en %s (%p)", libs[i], fn);
-				return (F_Hook)fn;
-			}
-		}
-	}
-	return NULL;
+/* ------------------------------------------------------------------ */
+/* Textura                                                              */
+/* ------------------------------------------------------------------ */
+static int layoutKnown = 0;    /* 1 = la textura del juego se ve como 4 floats UV razonables */
+
+/* Un indice de textura inexistente devuelve basura. Si sabemos como luce una textura
+ * valida (4 floats entre 0 y 1), rechazamos lo que no se le parezca. */
+static int uv_plausible(const unsigned char* b) {
+	float f[6]; int i;
+	memcpy(f, b, TEX_BYTES);
+	for (i = 0; i < 6; i++) if (!(f[i] == f[i]) || f[i] > 100000.0f || f[i] < -100000.0f) return 0;
+	for (i = 0; i < 4; i++) if (f[i] < -0.01f || f[i] > 1.01f) return 0;
+	return 1;
 }
 
-static Furn* find_furn_by_tile(void* tile) {
-	int i;
-	for (i = 0; i < NFURN; i++) {
-		if (furn[i].tile == tile) return &furn[i];
+static int set_texture(void* tile, const char* name, int idx) {
+	char* nm = make_str(name);
+	unsigned char buf[128];
+	memset(buf, 0, sizeof(buf));
+	tileGetTexUV(buf, tile, &nm, idx);
+	if (layoutKnown && !uv_plausible(buf)) {
+		LOG("  textura '%s' indice %d NO valida, se deja la por defecto", name, idx);
+		return 0;
 	}
-	return NULL;
+	memcpy((unsigned char*)tile + TEX_OFFSET, buf, TEX_BYTES);
+	return 1;
 }
 
-static int calc_rot(float yaw) {
-	float v = (yaw * 4.0f / 360.0f) + 0.5f;
-	int i = (int)v;
-	if (v < (float)i) i--;
-	return i & 3;
-}
-
-static TexUV get_vanilla_uv(int blockId, int data, int side) {
-	TexUV uv;
-	memset(&uv, 0, sizeof(uv));
-	if (tileGetTexture && arrTiles && blockId >= 0 && blockId < 256 && arrTiles[blockId]) {
-		tileGetTexture(&uv, arrTiles[blockId], side, data);
-	}
-	return uv;
-}
-
-static TexUV* hook_tileGetTexture(TexUV* ret, void* tile, int side, int data) {
-	Furn* f = find_furn_by_tile(tile);
-	if (f && arrTiles[f->baseTileId]) {
-		return tileGetTexture(ret, arrTiles[f->baseTileId], side, f->baseTileData);
-	}
-	return tileGetTexture(ret, tile, side, data);
-}
-
-static void render_part(void* renderer, void* tile, int x, int y, int z,
-                        int texTileId, int texData,
-                        float x1, float y1, float z1,
-                        float x2, float y2, float z2,
-                        int meta, int useMeta) {
-	TexUV uv = get_vanilla_uv(texTileId, texData, 0);
-	TexUV* forced = (TexUV*)((char*)renderer + 4);
-	TexUV saved = *forced;
-
-	if (useMeta) {
-		float t1, t2, t3, t4;
-		switch (meta & 3) {
-			case 1:
-				t1 = x1; t2 = z1;
-				x1 = 1.0f - x2; z1 = 1.0f - z2;
-				x2 = 1.0f - t1; z2 = 1.0f - t2;
-				break;
-			case 2:
-				t1 = x1;
-				x1 = z1;
-				z1 = 1.0f - x2;
-				x2 = z2;
-				z2 = 1.0f - t1;
-				break;
-			case 0:
-				t1 = x1; t2 = z1; t3 = x2; t4 = z2;
-				x1 = 1.0f - t4; z1 = t1;
-				x2 = 1.0f - t2; z2 = t3;
-				break;
-			default:
-				break;
-		}
-	}
-
-	if (uv.u1 > uv.u0) *forced = uv;
-	tileSetShape(tile, x1, y1, z1, x2, y2, z2);
-	tessBlock(renderer, tile, x, y, z);
-	*forced = saved;
-}
-
-static int is_couch_id(int id) { return (id >= 207 && id <= 211); }
-static int is_hedge_id(int id) { return (id >= 216 && id <= 219); }
-
-static int get_rel_tile(void* level, int x, int y, int z, int meta, int dir) {
-	if (!level || !levelGetTile) return 0;
-	switch (dir) {
-		case DIR_UP:
-			if (meta == 3) return levelGetTile(level, x + 1, y, z);
-			if (meta == 1) return levelGetTile(level, x - 1, y, z);
-			if (meta == 2) return levelGetTile(level, x, y, z - 1);
-			if (meta == 0) return levelGetTile(level, x, y, z + 1);
-			break;
-		case DIR_DOWN:
-			if (meta == 3) return levelGetTile(level, x - 1, y, z);
-			if (meta == 1) return levelGetTile(level, x + 1, y, z);
-			if (meta == 2) return levelGetTile(level, x, y, z + 1);
-			if (meta == 0) return levelGetTile(level, x, y, z - 1);
-			break;
-		case DIR_LEFT:
-			if (meta == 2) return levelGetTile(level, x - 1, y, z);
-			if (meta == 0) return levelGetTile(level, x + 1, y, z);
-			if (meta == 3) return levelGetTile(level, x, y, z - 1);
-			if (meta == 1) return levelGetTile(level, x, y, z + 1);
-			break;
-		case DIR_RIGHT:
-			if (meta == 2) return levelGetTile(level, x + 1, y, z);
-			if (meta == 0) return levelGetTile(level, x - 1, y, z);
-			if (meta == 3) return levelGetTile(level, x, y, z + 1);
-			if (meta == 1) return levelGetTile(level, x, y, z - 1);
-			break;
-	}
-	return 0;
-}
-
-static int get_rel_data(void* level, int x, int y, int z, int meta, int dir) {
-	if (!level || !levelGetData) return 0;
-	switch (dir) {
-		case DIR_UP:
-			if (meta == 3) return levelGetData(level, x + 1, y, z) & 3;
-			if (meta == 1) return levelGetData(level, x - 1, y, z) & 3;
-			if (meta == 2) return levelGetData(level, x, y, z - 1) & 3;
-			if (meta == 0) return levelGetData(level, x, y, z + 1) & 3;
-			break;
-		case DIR_DOWN:
-			if (meta == 3) return levelGetData(level, x - 1, y, z) & 3;
-			if (meta == 1) return levelGetData(level, x + 1, y, z) & 3;
-			if (meta == 2) return levelGetData(level, x, y, z + 1) & 3;
-			if (meta == 0) return levelGetData(level, x, y, z - 1) & 3;
-			break;
-		case DIR_LEFT:
-			if (meta == 2) return levelGetData(level, x - 1, y, z) & 3;
-			if (meta == 0) return levelGetData(level, x + 1, y, z) & 3;
-			if (meta == 3) return levelGetData(level, x, y, z - 1) & 3;
-			if (meta == 1) return levelGetData(level, x, y, z + 1) & 3;
-			break;
-		case DIR_RIGHT:
-			if (meta == 2) return levelGetData(level, x + 1, y, z) & 3;
-			if (meta == 0) return levelGetData(level, x - 1, y, z) & 3;
-			if (meta == 3) return levelGetData(level, x, y, z + 1) & 3;
-			if (meta == 1) return levelGetData(level, x, y, z - 1) & 3;
-			break;
-	}
-	return 0;
-}
-
-static int get_rel_rotation(void* level, int x, int y, int z, int meta, int dir) {
-	int bm = get_rel_data(level, x, y, z, meta, dir);
-	if (meta == 3) {
-		if (bm == 3) return DIR_DOWN;
-		if (bm == 1) return DIR_UP;
-		if (bm == 2) return DIR_RIGHT;
-		if (bm == 0) return DIR_LEFT;
-	} else if (meta == 1) {
-		if (bm == 3) return DIR_UP;
-		if (bm == 1) return DIR_DOWN;
-		if (bm == 2) return DIR_LEFT;
-		if (bm == 0) return DIR_RIGHT;
-	} else if (meta == 2) {
-		if (bm == 3) return DIR_LEFT;
-		if (bm == 1) return DIR_RIGHT;
-		if (bm == 2) return DIR_DOWN;
-		if (bm == 0) return DIR_UP;
-	} else if (meta == 0) {
-		if (bm == 3) return DIR_RIGHT;
-		if (bm == 1) return DIR_LEFT;
-		if (bm == 2) return DIR_UP;
-		if (bm == 0) return DIR_DOWN;
-	}
-	return 0;
-}
-
-static void render_furniture(void* renderer, Furn* f, int x, int y, int z) {
-	void* level = *(void**)renderer;
-	void* tile = f->tile;
-	int meta = (level && levelGetData) ? (levelGetData(level, x, y, z) & 3) : 3;
-	int tid = f->baseTileId;
-	int tdat = f->baseTileData;
-
-	switch (f->renderType) {
-		case R_CHAIR: {
-			int legTex = (f->id == 203) ? 4 : 17;
-			render_part(renderer, tile, x, y, z, legTex, 0, 0.1f, 0.0f, 0.1f, 0.2f, 0.5f, 0.2f, meta, 0);
-			render_part(renderer, tile, x, y, z, legTex, 0, 0.8f, 0.0f, 0.8f, 0.9f, 0.5f, 0.9f, meta, 0);
-			render_part(renderer, tile, x, y, z, legTex, 0, 0.8f, 0.0f, 0.1f, 0.9f, 0.5f, 0.2f, meta, 0);
-			render_part(renderer, tile, x, y, z, legTex, 0, 0.1f, 0.0f, 0.8f, 0.2f, 0.5f, 0.9f, meta, 0);
-			render_part(renderer, tile, x, y, z, tid, tdat, 0.1f, 0.5f, 0.1f, 0.9f, 0.6f, 0.9f, meta, 0);
-			render_part(renderer, tile, x, y, z, tid, tdat, 0.8f, 0.6f, 0.1f, 0.9f, 1.2f, 0.9f, meta, 1);
-			break;
-		}
-		case R_TABLE: {
-			int t1 = levelGetTile ? levelGetTile(level, x + 1, y, z) : 0;
-			int t2 = levelGetTile ? levelGetTile(level, x - 1, y, z) : 0;
-			int t3 = levelGetTile ? levelGetTile(level, x, y, z - 1) : 0;
-			int t4 = levelGetTile ? levelGetTile(level, x, y, z + 1) : 0;
-			int fwd   = (t1 == 200 || t1 == 201);
-			int back  = (t2 == 200 || t2 == 201);
-			int left  = (t3 == 200 || t3 == 201);
-			int right = (t4 == 200 || t4 == 201);
-			int legTex = (f->id == 201) ? 4 : 17;
-
-			if (fwd && right && !left && !back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.175f, 0.0f, 0.175f, 0.425f, 0.9f, 0.425f, meta, 0);
-			if (fwd && !right && left && !back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.175f, 0.0f, 0.575f, 0.425f, 0.9f, 0.825f, meta, 0);
-			if (!fwd && right && !left && back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.575f, 0.0f, 0.175f, 0.825f, 0.9f, 0.425f, meta, 0);
-			if (!fwd && !right && left && back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.575f, 0.0f, 0.575f, 0.825f, 0.9f, 0.825f, meta, 0);
-			if (fwd && !right && !left && !back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.175f, 0.0f, 0.375f, 0.425f, 0.9f, 0.625f, meta, 0);
-			if (!fwd && right && !left && !back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.375f, 0.0f, 0.175f, 0.625f, 0.9f, 0.425f, meta, 0);
-			if (!fwd && !right && left && !back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.375f, 0.0f, 0.575f, 0.625f, 0.9f, 0.825f, meta, 0);
-			if (!fwd && !right && !left && back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.575f, 0.0f, 0.375f, 0.825f, 0.9f, 0.625f, meta, 0);
-			if (!fwd && !right && !left && !back)
-				render_part(renderer, tile, x, y, z, legTex, 0, 0.375f, 0.0f, 0.375f, 0.625f, 0.9f, 0.625f, meta, 0);
-
-			render_part(renderer, tile, x, y, z, tid, tdat, 0.0f, 0.9f, 0.0f, 1.0f, 1.0f, 1.0f, meta, 0);
-			break;
-		}
-		case R_COFFEE: {
-			int t1 = levelGetTile ? levelGetTile(level, x + 1, y, z) : 0;
-			int t2 = levelGetTile ? levelGetTile(level, x - 1, y, z) : 0;
-			int t3 = levelGetTile ? levelGetTile(level, x, y, z - 1) : 0;
-			int t4 = levelGetTile ? levelGetTile(level, x, y, z + 1) : 0;
-			int fwd   = (t1 == 204 || t1 == 205);
-			int back  = (t2 == 204 || t2 == 205);
-			int left  = (t3 == 204 || t3 == 205);
-			int right = (t4 == 204 || t4 == 205);
-			int legTex = (f->id == 205) ? 4 : 17;
-
-			render_part(renderer, tile, x, y, z, tid, tdat, 0.0f, 0.4f, 0.0f, 1.0f, 0.5f, 1.0f, meta, 0);
-			if (!back) {
-				if (!left)  render_part(renderer, tile, x, y, z, legTex, 0, 0.0f, 0.0f, 0.0f, 0.1f, 0.4f, 0.1f, meta, 0);
-				if (!right) render_part(renderer, tile, x, y, z, legTex, 0, 0.0f, 0.0f, 0.9f, 0.1f, 0.4f, 1.0f, meta, 0);
-			}
-			if (!fwd) {
-				if (!left)  render_part(renderer, tile, x, y, z, legTex, 0, 0.9f, 0.0f, 0.0f, 1.0f, 0.4f, 0.1f, meta, 0);
-				if (!right) render_part(renderer, tile, x, y, z, legTex, 0, 0.9f, 0.0f, 0.9f, 1.0f, 0.4f, 1.0f, meta, 0);
-			}
-			break;
-		}
-		case R_CABINET:
-		case R_BEDSIDE: {
-			render_part(renderer, tile, x, y, z, 5, 1, -0.0625f, 0.0625f, 0.0625f, 0.5f, 0.9375f, 0.9375f, meta, 1);
-			render_part(renderer, tile, x, y, z, 42, 0, -0.1f, 0.375f, 0.125f, 0.0f, 0.75f, 0.1875f, meta, 1);
-			render_part(renderer, tile, x, y, z, 42, 0, -0.1f, 0.6875f, 0.1875f, 0.0f, 0.75f, 0.25f, meta, 1);
-			render_part(renderer, tile, x, y, z, 42, 0, -0.1f, 0.375f, 0.1875f, 0.0f, 0.4375f, 0.25f, meta, 1);
-			render_part(renderer, tile, x, y, z, 5, 2, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, meta, 0);
-			break;
-		}
-		case R_COUCH: {
-			int downTile = get_rel_tile(level, x, y, z, meta, DIR_DOWN);
-			int leftTile = get_rel_tile(level, x, y, z, meta, DIR_LEFT);
-			int rightTile = get_rel_tile(level, x, y, z, meta, DIR_RIGHT);
-			int corner = 0;
-
-			if (is_couch_id(downTile)) {
-				int rot = get_rel_rotation(level, x, y, z, meta, DIR_DOWN);
-				if (rot == DIR_RIGHT) {
-					render_part(renderer, tile, x, y, z, tid, tdat, 0.0f, 0.6f, 0.0f, 0.75f, 1.2f, 0.25f, meta, 1);
-					corner = 1;
-				} else if (rot == DIR_LEFT) {
-					render_part(renderer, tile, x, y, z, tid, tdat, 0.0f, 0.6f, 0.75f, 0.75f, 1.2f, 1.0f, meta, 1);
-					corner = 1;
-				}
-			}
-			if (!corner) {
-				if (leftTile == 0)
-					render_part(renderer, tile, x, y, z, tid, tdat, -0.001f, 0.5f, -0.2f, 1.001f, 0.9f, 0.05f, meta, 1);
-				if (rightTile == 0)
-					render_part(renderer, tile, x, y, z, tid, tdat, -0.001f, 0.5f, 0.95f, 1.001f, 0.9f, 1.2f, meta, 1);
-			}
-			render_part(renderer, tile, x, y, z, tid, tdat, 0.75f, 0.6f, 0.0f, 1.0f, 1.2f, 1.0f, meta, 1);
-			render_part(renderer, tile, x, y, z, tid, tdat, 0.0f, 0.0f, 0.0f, 1.0f, 0.6f, 1.0f, meta, 0);
-			break;
-		}
-		case R_LAMP: {
-			render_part(renderer, tile, x, y, z, 155, 0, 0.3f, 0.85f, 0.3f, 0.7f, 0.90f, 0.7f, meta, 0);
-			render_part(renderer, tile, x, y, z, 155, 0, 0.2f, 0.80f, 0.2f, 0.8f, 0.85f, 0.8f, meta, 0);
-			render_part(renderer, tile, x, y, z, 155, 0, 0.15f, 0.70f, 0.15f, 0.85f, 0.80f, 0.85f, meta, 0);
-			render_part(renderer, tile, x, y, z, 155, 0, 0.1f, 0.50f, 0.1f, 0.9f, 0.70f, 0.9f, meta, 0);
-			render_part(renderer, tile, x, y, z, 35, 0, 0.45f, 0.0f, 0.45f, 0.55f, 0.60f, 0.55f, meta, 0);
-			render_part(renderer, tile, x, y, z, 35, 0, 0.25f, 0.0f, 0.25f, 0.75f, 0.3125f, 0.75f, meta, 0);
-			break;
-		}
-		case R_OVEN: {
-			render_part(renderer, tile, x, y, z, 155, 0, 0.0625f, 0.0f, 0.0625f, 0.9375f, 1.0f, 0.9375f, meta, 0);
-			render_part(renderer, tile, x, y, z, 49, 0, 0.1875f, 0.5f, 0.1875f, 0.4325f, 1.0625f, 0.4375f, meta, 0);
-			render_part(renderer, tile, x, y, z, 49, 0, 0.1875f, 0.5f, 0.5625f, 0.4325f, 1.0625f, 0.8125f, meta, 0);
-			render_part(renderer, tile, x, y, z, 49, 0, 0.5625f, 0.5f, 0.1875f, 0.8125f, 1.0625f, 0.4375f, meta, 0);
-			render_part(renderer, tile, x, y, z, 49, 0, 0.5625f, 0.5f, 0.5625f, 0.8125f, 1.0625f, 0.8125f, meta, 0);
-			render_part(renderer, tile, x, y, z, 155, 0, 0.875f, 0.0f, 0.0624f, 1.0f, 1.1875f, 0.9376f, meta, 1);
-			render_part(renderer, tile, x, y, z, 1, 0, 0.0f, 0.2f, 0.2f, 0.0625f, 0.8125f, 0.8f, meta, 1);
-			break;
-		}
-		case R_OVEN_TOP: {
-			render_part(renderer, tile, x, y, z, 44, 0, 0.0f, 0.025f, 0.0f, 1.0f, 0.2f, 1.0f, meta, 0);
-			render_part(renderer, tile, x, y, z, 1, 0, 0.0f, 0.2f, 0.0f, 1.0f, 0.25f, 1.0f, meta, 0);
-			render_part(renderer, tile, x, y, z, 89, 0, 0.5f, 0.2f, 0.2f, 1.0f, 1.0f, 0.8f, meta, 1);
-			render_part(renderer, tile, x, y, z, 49, 0, 0.1f, 0.0f, 0.1f, 0.9f, 0.05f, 0.9f, meta, 0);
-			break;
-		}
-		case R_HEDGE: {
-			int t1 = levelGetTile ? levelGetTile(level, x + 1, y, z) : 0;
-			int t2 = levelGetTile ? levelGetTile(level, x - 1, y, z) : 0;
-			int t3 = levelGetTile ? levelGetTile(level, x, y, z + 1) : 0;
-			int t4 = levelGetTile ? levelGetTile(level, x, y, z - 1) : 0;
-
-			render_part(renderer, tile, x, y, z, tid, tdat, 0.1875f, 0.0f, 0.1875f, 0.8125f, 1.0f, 0.8125f, meta, 0);
-			if (is_hedge_id(t1) || (t1 > 0 && t1 < 256 && arrSolid[t1]))
-				render_part(renderer, tile, x, y, z, tid, tdat, 0.8125f, 0.0f, 0.1875f, 1.0f, 1.0f, 0.8125f, meta, 0);
-			if (is_hedge_id(t2) || (t2 > 0 && t2 < 256 && arrSolid[t2]))
-				render_part(renderer, tile, x, y, z, tid, tdat, 0.0f, 0.0f, 0.1875f, 0.1875f, 1.0f, 0.8125f, meta, 0);
-			if (is_hedge_id(t3) || (t3 > 0 && t3 < 256 && arrSolid[t3]))
-				render_part(renderer, tile, x, y, z, tid, tdat, 0.1875f, 0.0f, 0.8125f, 0.8125f, 1.0f, 1.0f, meta, 0);
-			if (is_hedge_id(t4) || (t4 > 0 && t4 < 256 && arrSolid[t4]))
-				render_part(renderer, tile, x, y, z, tid, tdat, 0.1875f, 0.0f, 0.0f, 0.8125f, 1.0f, 0.1875f, meta, 0);
-			break;
-		}
-	}
-
-	tileSetShape(tile, f->bounds.x1, f->bounds.y1, f->bounds.z1,
-	                   f->bounds.x2, f->bounds.y2, f->bounds.z2);
-}
-
-static void hook_setPlacedBy(void* self, void* level, int x, int y, int z, void* mob) {
-	if (origSetPlacedBy) origSetPlacedBy(self, level, x, y, z, mob);
-	if (mob && level && levelSetData) {
-		float yaw = *(float*)((char*)mob + 0x58);
-		levelSetData(level, x, y, z, calc_rot(yaw), 3);
+/* Autocomprobacion: lo que devuelve getTextureUVCoordinateSet(nombre,0) debe ser
+ * IDENTICO a lo que el constructor dejo en el Tile. Si no, no tocamos texturas. */
+static void selftest_texture(void* tile, const char* name) {
+	char* nm = make_str(name);
+	unsigned char buf[128];
+	memset(buf, 0, sizeof(buf));
+	tileGetTexUV(buf, tile, &nm, 0);
+	if (memcmp(buf, (unsigned char*)tile + TEX_OFFSET, TEX_BYTES) == 0) {
+		featTexture = 1;
+		layoutKnown = uv_plausible((unsigned char*)tile + TEX_OFFSET);
+		LOG("Autotest de textura OK (uv plausibles: %s): colores y texturas por pieza activos", layoutKnown ? "si" : "no verificable");
+	} else {
+		LOG("Autotest de textura FALLO: se usan solo texturas por defecto (indice 0)");
 	}
 }
 
-static void patch_tile_vtable(void* tile, void* pSetPlacedBy) {
-	void** vptr = *(void***)tile;
-	if (!vptr || !pSetPlacedBy) return;
-
-	if (!customVtable) {
-		int idx, found = -1;
-		for (idx = 0; idx < 96; idx++) {
-			if (vptr[idx] == pSetPlacedBy) {
-				found = idx;
-				break;
-			}
+/* Guarda las texturas de cada pieza. blob[0] = lo que el Tile tiene ahora.
+ * Si una textura extra sale vacia (todo ceros) se usa la principal. */
+static void prepare_blobs(Furn* f, void* tile) {
+	const char* names[4]; int idxs[4]; int k;
+	names[0] = f->tex0; idxs[0] = f->idx0;
+	names[1] = f->tex1; idxs[1] = f->idx1;
+	names[2] = f->tex2; idxs[2] = f->idx2;
+	names[3] = f->tex3; idxs[3] = f->idx3;
+	memcpy(f->blob[0], (unsigned char*)tile + TEX_OFFSET, TEX_BYTES);
+	f->multi = 0;
+	for (k = 1; k < 4; k++) {
+		memcpy(f->blob[k], f->blob[0], TEX_BYTES);
+		if (names[k] && featTexture) {
+			unsigned char buf[128]; char* nm = make_str(names[k]); int nonzero = 0, j;
+			memset(buf, 0, sizeof(buf));
+			tileGetTexUV(buf, tile, &nm, idxs[k]);
+			for (j = 0; j < TEX_BYTES; j++) if (buf[j]) nonzero = 1;
+			if (nonzero && (!layoutKnown || uv_plausible(buf))) { memcpy(f->blob[k], buf, TEX_BYTES); f->multi = 1; }
+			else LOG("  id %d: textura '%s' indice %d no valida, se usa la principal", f->id, names[k], idxs[k]);
 		}
-		if (found < 0) return;
-		customVtable = calloc(96, sizeof(void*));
-		memcpy(customVtable, vptr, 96 * sizeof(void*));
-		((void**)customVtable)[found] = (void*)hook_setPlacedBy;
 	}
-	*(void***)tile = (void**)customVtable;
 }
 
+/* ------------------------------------------------------------------ */
+/* Crear bloques e items                                                */
+/* ------------------------------------------------------------------ */
 static void create_tiles(void) {
-	int i;
-	void* pSetPlacedBy = sym("_ZN4Tile11setPlacedByEP5LeveliiiP3Mob");
+	int i, tested = 0;
 	if (tilesDone) return;
 	tilesDone = 1;
-	log_msg("Creando %d bloques...", NFURN);
-
+	LOG("Creando %d bloques...", NFURN);
 	for (i = 0; i < NFURN; i++) {
 		Furn* f = &furn[i];
 		void* mat; void* snd; char* texName; char* descName; void* tile;
-		if (arrTiles[f->id] != NULL) continue;
-		mat = (f->material == 1) ? matStone : ((f->material == 2) ? matCloth : ((f->material == 3 && matMetal) ? matMetal : matWood));
-		snd = (f->material == 1) ? sndStone : ((f->material == 2) ? sndCloth : ((f->material == 3 && sndMetal) ? sndMetal : sndWood));
-
+		if (arrTiles[f->id] != NULL) { LOG("  id %d (%s) YA OCUPADO, se omite", f->id, f->desc); continue; }
+		mat = f->material == 1 ? matStone : (f->material == 2 ? matCloth : (f->material == 3 && matLeaves ? matLeaves : matWood));
+		snd = f->material == 1 ? sndStone : (f->material == 2 ? sndCloth : (f->material == 3 && sndGrass ? sndGrass : sndWood));
 		tile = calloc(1, 1024);
-		texName = make_str(f->baseTileId == 35 ? "wool" : (f->baseTileId == 4 ? "cobblestone" : (f->baseTileId == 42 ? "iron_block" : (f->baseTileId == 18 ? "leaves" : "planks"))));
+		texName = make_str(f->tex0);
 		descName = make_str(f->desc);
 		tileCtorStr(tile, f->id, &texName, mat);
-
+		if (arrTiles[f->id] != tile)
+			LOG("  id %d: tiles[id]=%p (esperado %p)", f->id, arrTiles[f->id], tile);
+		if (tileGetTexUV && !tested) { selftest_texture(tile, f->tex0); tested = 1; }
+		if (featTexture && f->idx0 != 0) set_texture(tile, f->tex0, f->idx0);
+		prepare_blobs(f, tile);
 		tileSetDestroyTime(tile, 1.0f);
 		tileSetSound(tile, snd);
 		tileSetDescId(tile, &descName);
-		tileSetShape(tile, f->bounds.x1, f->bounds.y1, f->bounds.z1,
-		                   f->bounds.x2, f->bounds.y2, f->bounds.z2);
+		tileSetShape(tile, f->bounds.x1, f->bounds.y1, f->bounds.z1, f->bounds.x2, f->bounds.y2, f->bounds.z2);
 		tileSetLightBlock(tile, 0);
 		if (f->light > 0.0f) tileSetLightEmission(tile, f->light);
-
 		arrSolid[f->id] = 0;
 		arrTranslucent[f->id] = 1;
 		f->tile = tile;
-		patch_tile_vtable(tile, pSetPlacedBy);
-		log_msg("  OK id %d %s", f->id, f->desc);
+		LOG("  OK id %d %s", f->id, f->desc);
 	}
 }
 
@@ -566,84 +266,284 @@ static void create_items(void) {
 	for (i = 0; i < NFURN; i++) {
 		Furn* f = &furn[i];
 		void* item;
-		if (!f->tile) continue;
-		if (arrItems[f->id] == NULL) {
-			item = calloc(1, 512);
-			tileItemCtor(item, f->id - 256);
-		}
-		/* Copiar icono del bloque base para que salga en inventario/mano */
-		if (arrItems[f->id] && arrItems[f->baseTileId]) {
-			memcpy((char*)arrItems[f->id] + 12, (char*)arrItems[f->baseTileId] + 12, 32);
-		}
+		if (!f->tile || arrItems[f->id] != NULL) continue;
+		item = calloc(1, 512);
+		tileItemCtor(item, f->id - 256);
+		if (arrItems[f->id] != item) LOG("  item id %d: Item::items[id]=%p (esperado %p)", f->id, arrItems[f->id], item);
+		else itemsDone++;
 	}
-	log_msg("Items creados correctamente.");
 }
 
-static void hook_invSetupDefault(void* self) {
+/* ------------------------------------------------------------------ */
+/* Mundo al dibujar: se aprende del constructor de TileRenderer         */
+/* ------------------------------------------------------------------ */
+typedef struct { void* self; void* src; } RendEntry;
+static RendEntry rend[16]; static int rendNext = 0; static void* lastLevel = NULL; static int warnedNoLevel = 0;
+
+static int is_level_object(void* p) {
+	int i; void* vptr;
+	if (!p) return 0;
+	vptr = *(void**)p;
+	for (i = 0; i < nvtLevel; i++) if (vptr == vtLevel[i]) return 1;
+	return 0;
+}
+
+static void* hook_trctor(void* self, void* src) {
+	void* r = origTRCtor(self, src);
+	if (is_level_object(src)) {
+		int i;
+		for (i = 0; i < 16; i++) if (rend[i].self == self) { rend[i].src = src; lastLevel = src; return r; }
+		rend[rendNext].self = self; rend[rendNext].src = src; rendNext = (rendNext + 1) & 15;
+		lastLevel = src;
+	}
+	return r;
+}
+
+static void* level_for(void* renderer) {
 	int i;
-	origInvSetupDefault(self);
-	if (!itemInstCtor || !fillingAddItem) return;
+	if (!featLevelRead) return NULL;
+	for (i = 0; i < 16; i++) if (rend[i].self == renderer && rend[i].src) return rend[i].src;
+	if (lastLevel) return lastLevel;
+	if (!warnedNoLevel) { warnedNoLevel = 1; LOG("Aun no se conoce el mundo del renderer: sin giro ni uniones por ahora"); }
+	return NULL;
+}
 
-	for (i = 0; i < NFURN; i++) {
-		Furn* f = &furn[i];
-		char inst[64];
-		if (!f->tile) continue;
-		memset(inst, 0, sizeof(inst));
-		itemInstCtor(inst, f->id, 1, 0);
-		fillingAddItem(self, inst);
+/* ------------------------------------------------------------------ */
+/* Dibujo de modelos                                                    */
+/* ------------------------------------------------------------------ */
+typedef struct { void* self; void* tile; void* level; int x, y, z; int k; int result; Furn* f; int slot; int cur; } Ctx;
+#define USE(c, n) ((c)->slot = (n))
+
+static void emit(Ctx* c, float x1, float y1, float z1, float x2, float y2, float z2) {
+	int i;
+	if (c->f->multi && c->slot != c->cur) {          /* cambia la textura del bloque para esta caja */
+		memcpy((unsigned char*)c->tile + TEX_OFFSET, c->f->blob[c->slot], TEX_BYTES);
+		c->cur = c->slot;
 	}
-	log_msg("Muebles agregados al inventario creativo.");
+	for (i = 0; i < c->k; i++) {   /* giro de 90 grados alrededor del centro: (x,z) -> (1-z, x) */
+		float a = 1.0f - z2, b = 1.0f - z1, d = x1, e = x2;
+		x1 = a; x2 = b; z1 = d; z2 = e;
+	}
+	tileSetShape(c->tile, x1, y1, z1, x2, y2, z2);
+	c->result |= (tessBlock(c->self, c->tile, c->x, c->y, c->z) & 0xff);
 }
 
-static void hook_initTiles(void* a, void* b) {
-	origInitTiles(a, b);
-	create_tiles();
-	create_items();
+static int tile_at(Ctx* c, int dx, int dz) {   /* id del bloque vecino; -1 si no se sabe */
+	if (!c->level) return -1;
+	return lvlGetTile(c->level, c->x + dx, c->y, c->z + dz) & 0xff;
+}
+static int is_table(int id)  { return id == ID_TABLE_A  || id == ID_TABLE_B; }
+static int is_coffee(int id) { return id == ID_COFFEE_A || id == ID_COFFEE_B; }
+static int is_sofa(int id)   { return id >= ID_SOFA_A && id <= ID_SOFA_B; }
+static int is_hedge(int id)  { return id >= ID_HEDGE_A && id <= ID_HEDGE_B; }
+
+static void draw_table(Ctx* c) {
+	int fw = is_table(tile_at(c, 1, 0)), bk = is_table(tile_at(c, -1, 0));
+	int lf = is_table(tile_at(c, 0, -1)), rt = is_table(tile_at(c, 0, 1));
+	USE(c, 1);                                         /* patas */
+	if (fw && rt && !lf && !bk)        emit(c, 0.175f, 0, 0.175f, 0.425f, 0.9f, 0.425f);
+	else if (fw && !rt && lf && !bk)   emit(c, 0.175f, 0, 0.575f, 0.425f, 0.9f, 0.825f);
+	else if (!fw && rt && !lf && bk)   emit(c, 0.575f, 0, 0.175f, 0.825f, 0.9f, 0.425f);
+	else if (!fw && !rt && lf && bk)   emit(c, 0.575f, 0, 0.575f, 0.825f, 0.9f, 0.825f);
+	else if (fw && !rt && !lf && !bk)  emit(c, 0.175f, 0, 0.375f, 0.425f, 0.9f, 0.625f);
+	else if (!fw && rt && !lf && !bk)  emit(c, 0.375f, 0, 0.175f, 0.625f, 0.9f, 0.425f);
+	else if (!fw && !rt && lf && !bk)  emit(c, 0.375f, 0, 0.575f, 0.625f, 0.9f, 0.825f);
+	else if (!fw && !rt && !lf && bk)  emit(c, 0.575f, 0, 0.375f, 0.825f, 0.9f, 0.625f);
+	else if (!fw && !rt && !lf && !bk) emit(c, 0.375f, 0, 0.375f, 0.625f, 0.9f, 0.625f);
+	USE(c, 0);                                         /* tablero */
+	emit(c, 0.0f, 0.9f, 0.0f, 1.0f, 1.0f, 1.0f);
 }
 
-static void hook_initItems(void* a, void* b) {
-	origInitItems(a, b);
-	create_items();
+static void draw_coffee(Ctx* c) {
+	int fw = is_coffee(tile_at(c, 1, 0)), bk = is_coffee(tile_at(c, -1, 0));
+	int lf = is_coffee(tile_at(c, 0, -1)), rt = is_coffee(tile_at(c, 0, 1));
+	USE(c, 0);
+	emit(c, 0.0f, 0.4f, 0.0f, 1.0f, 0.5f, 1.0f);      /* tablero */
+	USE(c, 1);                                         /* patas */
+	if (!bk && !lf) emit(c, 0.0f, 0, 0.0f, 0.1f, 0.4f, 0.1f);
+	if (!bk && !rt) emit(c, 0.0f, 0, 0.9f, 0.1f, 0.4f, 1.0f);
+	if (!fw && !lf) emit(c, 0.9f, 0, 0.0f, 1.0f, 0.4f, 0.1f);
+	if (!fw && !rt) emit(c, 0.9f, 0, 0.9f, 1.0f, 0.4f, 1.0f);
+}
+
+static void draw_chair(Ctx* c) {
+	USE(c, 1);                                         /* patas */
+	emit(c, 0.1f, 0, 0.1f, 0.2f, 0.5f, 0.2f);
+	emit(c, 0.8f, 0, 0.8f, 0.9f, 0.5f, 0.9f);
+	emit(c, 0.8f, 0, 0.1f, 0.9f, 0.5f, 0.2f);
+	emit(c, 0.1f, 0, 0.8f, 0.2f, 0.5f, 0.9f);
+	USE(c, 0);                                         /* asiento y respaldo */
+	emit(c, 0.1f, 0.5f, 0.1f, 0.9f, 0.6f, 0.9f);
+	emit(c, 0.8f, 0.6f, 0.1f, 0.9f, 1.2f, 0.9f);
+}
+
+static void draw_cabinet(Ctx* c) {
+	USE(c, 0); emit(c, 0, 0, 0, 1, 1, 1);                                          /* cuerpo */
+	USE(c, 1); emit(c, -0.0625f, 0.0625f, 0.0625f, 0.5f, 0.9375f, 0.9375f);       /* puerta */
+	USE(c, 2);                                                                     /* manijas */
+	emit(c, -0.1f, 0.375f, 0.125f, 0.0f, 0.75f, 0.1875f);
+	emit(c, -0.1f, 0.6875f, 0.1875f, 0.0f, 0.75f, 0.25f);
+	emit(c, -0.1f, 0.375f, 0.1875f, 0.0f, 0.4375f, 0.25f);
+}
+
+static void draw_oven(Ctx* c) {
+	USE(c, 0);                                                                     /* cuerpo y respaldo */
+	emit(c, 0.0625f, 0.0f, 0.0625f, 0.9375f, 1.0f, 0.9375f);
+	emit(c, 0.875f, 0.0f, 0.0624f, 1.0f, 1.1875f, 0.9376f);
+	USE(c, 1);                                                                     /* quemadores */
+	emit(c, 0.1875f, 0.5f, 0.1875f, 0.4325f, 1.0625f, 0.4375f);
+	emit(c, 0.1875f, 0.5f, 0.5625f, 0.4325f, 1.0625f, 0.8125f);
+	emit(c, 0.5625f, 0.5f, 0.1875f, 0.8125f, 1.0625f, 0.4375f);
+	emit(c, 0.5625f, 0.5f, 0.5625f, 0.8125f, 1.0625f, 0.8125f);
+	USE(c, 2);                                                                     /* puerta */
+	emit(c, 0.0f, 0.2f, 0.2f, 0.0625f, 0.8125f, 0.8f);
+}
+
+static void draw_hood(Ctx* c) {
+	int k0 = c->k;
+	USE(c, 0); c->k = 0; emit(c, 0.0f, 0.025f, 0.0f, 1.0f, 0.2f, 1.0f);            /* base de la ventilacion (no gira) */
+	USE(c, 1); emit(c, 0.0f, 0.2f, 0.0f, 1.0f, 0.25f, 1.0f);                       /* tapa (no gira) */
+	USE(c, 2); c->k = k0; emit(c, 0.5f, 0.2f, 0.2f, 1.0f, 1.0f, 0.8f);             /* tunel (gira) */
+	USE(c, 3); c->k = 0; emit(c, 0.1f, 0.0f, 0.1f, 0.9f, 0.05f, 0.9f);             /* luz */
+	c->k = k0;
+}
+
+static void draw_hedge(Ctx* c) {
+	USE(c, 0);
+	emit(c, 0.1875f, 0.0f, 0.1875f, 0.8125f, 1.0f, 0.8125f);
+	if (is_hedge(tile_at(c, 1, 0)))  emit(c, 0.8125f, 0.0f, 0.1875f, 1.0f, 1.0f, 0.8125f);
+	if (is_hedge(tile_at(c, -1, 0))) emit(c, 0.0f, 0.0f, 0.1875f, 0.1875f, 1.0f, 0.8125f);
+	if (is_hedge(tile_at(c, 0, 1)))  emit(c, 0.1875f, 0.0f, 0.8125f, 0.8125f, 1.0f, 1.0f);
+	if (is_hedge(tile_at(c, 0, -1))) emit(c, 0.1875f, 0.0f, 0.0f, 0.8125f, 1.0f, 0.1875f);
+}
+
+static int sofa_neighbor(Ctx* c, int dx, int dz) {   /* gira el desplazamiento igual que las cajas */
+	int i;
+	for (i = 0; i < c->k; i++) { int t = dx; dx = -dz; dz = t; }
+	return is_sofa(tile_at(c, dx, dz));
+}
+static void draw_sofa(Ctx* c) {
+	USE(c, 0);
+	emit(c, 0.0f, 0.0f, 0.0f, 1.0f, 0.6f, 1.0f);      /* asiento */
+	emit(c, 0.75f, 0.6f, 0.0f, 1.0f, 1.2f, 1.0f);     /* respaldo */
+	if (!sofa_neighbor(c, 0, -1)) emit(c, 0.0f, 0.5f, 0.0f, 0.75f, 0.9f, 0.12f);   /* brazo */
+	if (!sofa_neighbor(c, 0, 1))  emit(c, 0.0f, 0.5f, 0.88f, 0.75f, 0.9f, 1.0f);   /* brazo */
+}
+
+static void draw_lamp(Ctx* c) {
+	USE(c, 0);                                         /* pantalla */
+	emit(c, 0.3f, 0.85f, 0.3f, 0.7f, 0.9f, 0.7f);
+	emit(c, 0.2f, 0.8f, 0.2f, 0.8f, 0.85f, 0.8f);
+	emit(c, 0.15f, 0.7f, 0.15f, 0.85f, 0.8f, 0.85f);
+	emit(c, 0.1f, 0.5f, 0.1f, 0.9f, 0.7f, 0.9f);
+	USE(c, 1);                                         /* poste y base */
+	emit(c, 0.45f, 0.0f, 0.45f, 0.55f, 0.6f, 0.55f);
+	emit(c, 0.25f, 0.0f, 0.25f, 0.75f, 0.3125f, 0.75f);
 }
 
 static int hook_tess(void* self, void* tile, int x, int y, int z) {
-	Furn* f = find_furn_by_tile(tile);
-	if (f) {
-		render_furniture(self, f, x, y, z);
-		return 1;
+	int i;
+	for (i = 0; i < NFURN; i++) {
+		if (furn[i].tile == tile) {
+			Furn* f = &furn[i];
+			Ctx c;
+			c.self = self; c.tile = tile; c.x = x; c.y = y; c.z = z; c.result = 0; c.f = f; c.slot = 0; c.cur = 0;
+			c.level = level_for(self);
+			c.k = 0;
+			if (c.level && is_rotatable(f->id)) c.k = ((lvlGetData(c.level, x, y, z) & 3) + 1) & 3;
+			switch (f->type) {
+				case T_TABLE:   draw_table(&c); break;
+				case T_CHAIR:   draw_chair(&c); break;
+				case T_COFFEE:  draw_coffee(&c); break;
+				case T_CABINET: draw_cabinet(&c); break;
+				case T_SOFA:    draw_sofa(&c); break;
+				case T_LAMP:    draw_lamp(&c); break;
+				case T_OVEN:    draw_oven(&c); break;
+				case T_HOOD:    draw_hood(&c); break;
+				case T_HEDGE:   draw_hedge(&c); break;
+			}
+			if (c.cur != 0) memcpy((unsigned char*)tile + TEX_OFFSET, f->blob[0], TEX_BYTES);   /* textura de reposo */
+			tileSetShape(tile, f->bounds.x1, f->bounds.y1, f->bounds.z1, f->bounds.x2, f->bounds.y2, f->bounds.z2);
+			return c.result ? 1 : 0;
+		}
 	}
 	return origTessInWorld(self, tile, x, y, z);
 }
 
+/* ------------------------------------------------------------------ */
+/* Girar al colocar                                                     */
+/* ------------------------------------------------------------------ */
+static int facing_from_player(void* player) {
+	float v[8]; float vx, vz, ax, az;
+	memset(v, 0, sizeof(v));
+	mobViewVector(v, player, 1.0f);
+	vx = v[0]; vz = v[2];
+	ax = vx < 0 ? -vx : vx; az = vz < 0 ? -vz : vz;
+	if (!(ax + az > 0.05f) || ax > 2.0f || az > 2.0f) return 0;    /* valor raro: sin giro */
+	if (az >= ax) return vz > 0 ? 0 : 2;
+	return vx < 0 ? 1 : 3;
+}
+
+static int hook_useOn(void* self, void* item, void* player, void* level, int x, int y, int z, int face,
+                      float fx, float fy, float fz) {
+	int res = origUseOn(self, item, player, level, x, y, z, face, fx, fy, fz) & 0xff;
+	if (res && featRotate && level && player && is_level_object(level)) {
+		int px = x, py = y, pz = z, t;
+		switch (face) {
+			case 0: py--; break; case 1: py++; break; case 2: pz--; break;
+			case 3: pz++; break; case 4: px--; break; case 5: px++; break;
+		}
+		t = lvlGetTile(level, px, py, pz) & 0xff;
+		if (!is_rotatable(t)) { px = x; py = y; pz = z; t = lvlGetTile(level, px, py, pz) & 0xff; }
+		if (is_rotatable(t)) {
+			int r = facing_from_player(player);
+			lvlSetDataAndUpdate(level, px, py, pz, r);
+			LOG("Mueble %d colocado en (%d,%d,%d) mirando %d", t, px, py, pz, r);
+		}
+	}
+	return res;
+}
+
+/* ------------------------------------------------------------------ */
+/* Otros hooks                                                          */
+/* ------------------------------------------------------------------ */
+static void hook_initTiles(void* a, void* b) { LOG("Tile::initTiles llamado"); origInitTiles(a, b); create_tiles(); create_items(); }
+static void hook_initItems(void* a, void* b) { LOG("Item::initItems llamado"); origInitItems(a, b); create_items(); }
+
+static int logged_keys = 0;
 static void hook_i18n(char** ret, char** key) {
-	int i;
-	const char* k;
+	int i; const char* k;
 	origI18nGet(ret, key);
 	k = key ? *key : NULL;
 	if (!k) return;
 	for (i = 0; i < NFURN; i++) {
 		if (strstr(k, furn[i].desc)) {
+			if (logged_keys < 6) { LOG("I18n::get('%s') -> '%s'", k, furn[i].name); logged_keys++; }
 			*ret = make_str(furn[i].name);
 			return;
 		}
 	}
 }
 
+/* ------------------------------------------------------------------ */
+/* Inicio                                                               */
+/* ------------------------------------------------------------------ */
 static void init(void) {
-	F_Hook hook; int ok = 1;
-	void* pInitTiles; void* pInitItems; void* pTess; void* pI18n;
-	void* pInvSetup; void* pGetTex; void** pm;
-
+	void* hSub; F_Hook hook; void** pm;
+	void *pInitTiles, *pInitItems, *pTess, *pI18n, *pTRCtor, *pUseOn;
+	int core;
 	if (initDone) return;
 	initDone = 1;
-	log_msg("=== Muebles PE 0.8.1 (addon nativo) iniciando ===");
+	LOG("=== Muebles PE 0.8.1 v0.4 (addon nativo) iniciando ===");
 
 	hMc = dlopen("libminecraftpe.so", RTLD_NOW | RTLD_GLOBAL);
-	if (!hMc) { log_msg("ABORTO: no pude abrir libminecraftpe.so"); return; }
+	if (!hMc) { LOG("ABORTO: no pude abrir libminecraftpe.so (%s)", dlerror()); return; }
+	hSub = dlopen("libmcpelauncher_tinysubstrate.so", RTLD_NOW | RTLD_GLOBAL);
+	if (!hSub) { LOG("ABORTO: no pude abrir tinysubstrate (%s)", dlerror()); return; }
+	hook = (F_Hook)dlsym(hSub, "MSHookFunction");
+	if (!hook) { LOG("ABORTO: no existe MSHookFunction"); return; }
 
-	hook = find_hook_fn();
-	if (!hook) { log_msg("ABORTO: no existe MSHookFunction"); return; }
-
+	/* --- nucleo (si falta algo de esto, no se engancha nada) --- */
 	tileCtorStr          = (F_TileCtorStr)sym("_ZN4TileC1EiSsPK8Material");
 	tileItemCtor         = (F_TileItemCtor)sym("_ZN8TileItemC1Ei");
 	tileSetDestroyTime   = (F_SetFloat)sym("_ZN4Tile14setDestroyTimeEf");
@@ -653,57 +553,56 @@ static void init(void) {
 	tileSetDescId        = (F_SetPtr)sym("_ZN4Tile16setDescriptionIdERKSs");
 	tileSetShape         = (F_SetShape)sym("_ZN4Tile8setShapeEffffff");
 	tessBlock            = (F_Tess)sym("_ZN12TileRenderer21tesselateBlockInWorldEP4Tileiii");
-	levelGetTile         = (F_GetTile)sym("_ZN5Level7getTileEiii");
-	levelGetData         = (F_GetData)sym("_ZN5Level7getDataEiii");
-	levelSetData         = (F_SetData)sym("_ZN5Level7setDataEiiiii");
-	itemInstCtor         = (F_ItemInstCtor)sym("_ZN12ItemInstanceC1Eiii");
-	fillingAddItem       = (F_AddItem)sym("_ZN16FillingContainer7addItemEP12ItemInstance");
-
 	arrTiles             = (void**)sym("_ZN4Tile5tilesE");
 	arrItems             = (void**)sym("_ZN4Item5itemsE");
 	arrSolid             = (unsigned char*)sym("_ZN4Tile5solidE");
 	arrTranslucent       = (unsigned char*)sym("_ZN4Tile11translucentE");
-
 	sndWood  = sym("_ZN4Tile10SOUND_WOODE");
 	sndStone = sym("_ZN4Tile11SOUND_STONEE");
 	sndCloth = sym("_ZN4Tile11SOUND_CLOTHE");
-	sndMetal = sym("_ZN4Tile11SOUND_METALE");
-
 	pm = (void**)sym("_ZN8Material4woodE");  matWood  = pm ? *pm : NULL;
 	pm = (void**)sym("_ZN8Material5stoneE"); matStone = pm ? *pm : NULL;
 	pm = (void**)sym("_ZN8Material5clothE"); matCloth = pm ? *pm : NULL;
-	pm = (void**)sym("_ZN8Material5metalE"); matMetal = pm ? *pm : NULL;
-
+	pm = (void**)dlsym(hMc, "_ZN8Material6leavesE"); matLeaves = pm ? *pm : NULL;   /* opcional */
+	sndGrass = dlsym(hMc, "_ZN4Tile11SOUND_GRASSE");                                 /* opcional */
 	pInitTiles = sym("_ZN4Tile9initTilesESt10shared_ptrI12TextureAtlasE");
 	pInitItems = sym("_ZN4Item9initItemsESt10shared_ptrI12TextureAtlasE");
 	pTess      = sym("_ZN12TileRenderer16tesselateInWorldEP4Tileiii");
 	pI18n      = sym("_ZN4I18n3getERKSs");
-	pInvSetup  = sym("_ZN9Inventory12setupDefaultEv");
-	pGetTex    = sym("_ZN4Tile10getTextureEii");
-	tileGetTexture = (F_GetTex)pGetTex;
+	core = tileCtorStr && tileItemCtor && tileSetDestroyTime && tileSetLightEmission && tileSetLightBlock &&
+	       tileSetSound && tileSetDescId && tileSetShape && tessBlock && arrTiles && arrItems && arrSolid &&
+	       arrTranslucent && sndWood && sndStone && sndCloth && matWood && matStone && matCloth &&
+	       pInitTiles && pInitItems && pTess;
+	if (!core) { LOG("ABORTO: faltan simbolos del nucleo (ver lineas FALTA). No se engancha nada."); return; }
 
-	if (!tileCtorStr || !tileItemCtor || !tileSetDestroyTime || !tileSetLightEmission ||
-	    !tileSetLightBlock || !tileSetSound || !tileSetDescId || !tileSetShape || !tessBlock ||
-	    !arrTiles || !arrItems || !arrSolid || !arrTranslucent ||
-	    !sndWood || !sndStone || !sndCloth || !matWood || !matStone || !matCloth ||
-	    !pInitTiles || !pInitItems || !pTess) ok = 0;
-
-	if (!ok) { log_msg("ABORTO: faltan simbolos criticos."); return; }
+	/* --- extras: cada uno se apaga solo si falta algo --- */
+	tileGetTexUV        = (F_GetTexUV)dlsym(hMc, "_ZN4Tile25getTextureUVCoordinateSetERKSsi");
+	lvlGetTile          = (F_LvlGet)dlsym(hMc, "_ZN5Level7getTileEiii");
+	lvlGetData          = (F_LvlGet)dlsym(hMc, "_ZN5Level7getDataEiii");
+	lvlSetDataAndUpdate = (F_LvlSetData)dlsym(hMc, "_ZN5Level16setDataAndUpdateEiiii");
+	mobViewVector       = (F_ViewVec)dlsym(hMc, "_ZNK3Mob13getViewVectorEf");
+	pTRCtor             = dlsym(hMc, "_ZN12TileRendererC1EP11LevelSource");
+	pUseOn              = dlsym(hMc, "_ZN8TileItem5useOnEP12ItemInstanceP6PlayerP5Leveliiiifff");
+	{
+		static const char* names[3] = {"_ZTV5Level", "_ZTV11ServerLevel", "_ZTV16MultiPlayerLevel"};
+		int i;
+		for (i = 0; i < 3; i++) {
+			char* v = (char*)dlsym(hMc, names[i]);
+			if (v) vtLevel[nvtLevel++] = v + 2 * sizeof(void*);    /* punto de entrada de la vtable */
+		}
+	}
+	featLevelRead = (lvlGetTile && lvlGetData && pTRCtor && nvtLevel > 0);
+	featRotate    = (lvlGetTile && lvlSetDataAndUpdate && mobViewVector && pUseOn && nvtLevel > 0);
+	LOG("Extras: textura=%s lectura-mundo=%s giro=%s (vtables Level conocidas: %d)",
+	    tileGetTexUV ? "posible" : "NO", featLevelRead ? "SI" : "NO", featRotate ? "SI" : "NO", nvtLevel);
 
 	hook(pInitTiles, (void*)hook_initTiles, (void**)&origInitTiles);
 	hook(pInitItems, (void*)hook_initItems, (void**)&origInitItems);
 	hook(pTess,      (void*)hook_tess,      (void**)&origTessInWorld);
-	if (pI18n)     hook(pI18n,     (void*)hook_i18n,            (void**)&origI18nGet);
-	if (pInvSetup) hook(pInvSetup, (void*)hook_invSetupDefault, (void**)&origInvSetupDefault);
-	if (pGetTex)   hook(pGetTex,   (void*)hook_tileGetTexture,  (void**)&tileGetTexture);
-
-	if (arrTiles[1] != NULL) {
-		log_msg("Tile::initTiles ya habia corrido -> creando bloques ahora mismo");
-		create_tiles();
-		create_items();
-	}
-
-	log_msg("Hooks instalados correctamente.");
+	if (pI18n) hook(pI18n, (void*)hook_i18n, (void**)&origI18nGet);
+	if (featLevelRead) hook(pTRCtor, (void*)hook_trctor, (void**)&origTRCtor);
+	if (featRotate)    hook(pUseOn,  (void*)hook_useOn,   (void**)&origUseOn);
+	LOG("Hooks instalados");
 }
 
 EXPORT int JNI_OnLoad(void* vm, void* reserved) {
