@@ -14,15 +14,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Descargar NDK ${{ env.NDK_VERSION }}
+      - name: Verificar archivos en el repositorio
         run: |
-          SUB="dl"
-          HOST="google.com"
-          RUTA="android/repository"
-          ARCHIVO="android-ndk-${NDK_VERSION}-linux-x86_64.zip"
-          curl -fsSL -o ndk.zip "https://${SUB}.${HOST}/${RUTA}/${ARCHIVO}"
-          unzip -q ndk.zip -d "$HOME"
-          echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "=== ARCHIVOS ACTUALES EN EL REPO ==="
+          find . -maxdepth 4 -not -path '*/.*'
+          echo "====================================="
+          FALTAN=0
+          for ARCH in AndroidManifest.xml Android.mk Application.mk furniture081.c strings.xml MueblesNativos081.js; do
+            if [ -z "$(find . -name "$ARCH" | head -n 1)" ]; then
+              echo "FALTA SUBIR ESTE ARCHIVO: $ARCH"
+              FALTAN=1
+            fi
+          done
+          if [ "$FALTAN" -eq 1 ]; then
+            echo "ERROR: Sube los archivos marcados arriba a tu repositorio."
+            exit 1
+          fi
 
       - name: Preparar estructura del proyecto
         run: |
@@ -33,6 +40,16 @@ jobs:
           cp "$(find . -name "furniture081.c" | head -n 1)" build_work/jni/
           cp "$(find . -name "strings.xml" | head -n 1)" build_work/res/values/
           cp "$(find . -name "MueblesNativos081.js" | head -n 1)" build_work/script/
+
+      - name: Descargar NDK ${{ env.NDK_VERSION }}
+        run: |
+          SUB="dl"
+          HOST="google.com"
+          RUTA="android/repository"
+          ARCHIVO="android-ndk-${NDK_VERSION}-linux-x86_64.zip"
+          curl -fsSL -o ndk.zip "https://${SUB}.${HOST}/${RUTA}/${ARCHIVO}"
+          unzip -q ndk.zip -d "$HOME"
+          echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Compilar codigo nativo
         working-directory: build_work
