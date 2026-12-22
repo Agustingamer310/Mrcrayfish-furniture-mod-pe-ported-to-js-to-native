@@ -1,19 +1,33 @@
 /*
  * Muebles nativos para Minecraft PE 0.8.1 + BlockLauncher 1.6.11
- * Port nativo completo basado en MrCrayfish's Furniture Mod PE.
- *
- * Etiqueta de log: FurniturePE081  (adb logcat -s FurniturePE081)
+ * Escribe diagnostico en /sdcard/muebles_log.txt
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <android/log.h>
 
 #define TAG "FurniturePE081"
-#define LOG(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define EXPORT __attribute__((visibility("default")))
+
+static void log_msg(const char* fmt, ...) {
+	char buf[512];
+	FILE* f;
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	__android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
+	f = fopen("/sdcard/muebles_log.txt", "a");
+	if (!f) f = fopen("/storage/emulated/0/muebles_log.txt", "a");
+	if (f) {
+		fprintf(f, "%s\n", buf);
+		fclose(f);
+	}
+}
 
 typedef struct {
 	float u0, v0, u1, v1;
@@ -27,16 +41,8 @@ typedef struct {
 enum { DIR_UP = 0, DIR_DOWN = 1, DIR_LEFT = 2, DIR_RIGHT = 3 };
 
 enum {
-	R_CHAIR = 1,
-	R_TABLE,
-	R_COFFEE,
-	R_CABINET,
-	R_BEDSIDE,
-	R_COUCH,
-	R_LAMP,
-	R_OVEN,
-	R_OVEN_TOP,
-	R_HEDGE
+	R_CHAIR = 1, R_TABLE, R_COFFEE, R_CABINET, R_BEDSIDE,
+	R_COUCH, R_LAMP, R_OVEN, R_OVEN_TOP, R_HEDGE
 };
 
 typedef struct {
@@ -141,7 +147,7 @@ static void* customVtable = NULL;
 
 static void* sym(const char* name) {
 	void* p = dlsym(hMc, name);
-	if (!p) LOG("FALTA simbolo: %s", name);
+	if (!p) log_msg("FALTA simbolo: %s", name);
 	return p;
 }
 
@@ -155,7 +161,7 @@ static F_Hook find_hook_fn(void) {
 	int i;
 	void* fn = dlsym(RTLD_DEFAULT, "MSHookFunction");
 	if (fn) {
-		LOG("MSHookFunction encontrado via RTLD_DEFAULT (%p)", fn);
+		log_msg("MSHookFunction via RTLD_DEFAULT (%p)", fn);
 		return (F_Hook)fn;
 	}
 	for (i = 0; libs[i] != NULL; i++) {
@@ -163,7 +169,7 @@ static F_Hook find_hook_fn(void) {
 		if (h) {
 			fn = dlsym(h, "MSHookFunction");
 			if (fn) {
-				LOG("MSHookFunction encontrado en %s (%p)", libs[i], fn);
+				log_msg("MSHookFunction en %s (%p)", libs[i], fn);
 				return (F_Hook)fn;
 			}
 		}
@@ -243,13 +249,8 @@ static void render_part(void* renderer, void* tile, int x, int y, int z,
 	*forced = saved;
 }
 
-static int is_couch_id(int id) {
-	return (id >= 207 && id <= 211);
-}
-
-static int is_hedge_id(int id) {
-	return (id >= 216 && id <= 219);
-}
+static int is_couch_id(int id) { return (id >= 207 && id <= 211); }
+static int is_hedge_id(int id) { return (id >= 216 && id <= 219); }
 
 static int get_rel_tile(void* level, int x, int y, int z, int meta, int dir) {
 	if (!level || !levelGetTile) return 0;
@@ -529,7 +530,7 @@ static void create_tiles(void) {
 	void* pSetPlacedBy = sym("_ZN4Tile11setPlacedByEP5LeveliiiP3Mob");
 	if (tilesDone) return;
 	tilesDone = 1;
-	LOG("Creando %d bloques...", NFURN);
+	log_msg("Creando %d bloques...", NFURN);
 
 	for (i = 0; i < NFURN; i++) {
 		Furn* f = &furn[i];
@@ -555,7 +556,7 @@ static void create_tiles(void) {
 		arrTranslucent[f->id] = 1;
 		f->tile = tile;
 		patch_tile_vtable(tile, pSetPlacedBy);
-		LOG("  OK id %d %s", f->id, f->desc);
+		log_msg("  OK id %d %s", f->id, f->desc);
 	}
 }
 
@@ -565,10 +566,17 @@ static void create_items(void) {
 	for (i = 0; i < NFURN; i++) {
 		Furn* f = &furn[i];
 		void* item;
-		if (!f->tile || arrItems[f->id] != NULL) continue;
-		item = calloc(1, 512);
-		tileItemCtor(item, f->id - 256);
+		if (!f->tile) continue;
+		if (arrItems[f->id] == NULL) {
+			item = calloc(1, 512);
+			tileItemCtor(item, f->id - 256);
+		}
+		/* Copiar icono del bloque base para que salga en inventario/mano */
+		if (arrItems[f->id] && arrItems[f->baseTileId]) {
+			memcpy((char*)arrItems[f->id] + 12, (char*)arrItems[f->baseTileId] + 12, 32);
+		}
 	}
+	log_msg("Items creados correctamente.");
 }
 
 static void hook_invSetupDefault(void* self) {
@@ -584,7 +592,7 @@ static void hook_invSetupDefault(void* self) {
 		itemInstCtor(inst, f->id, 1, 0);
 		fillingAddItem(self, inst);
 	}
-	LOG("Muebles agregados al inventario creativo.");
+	log_msg("Muebles agregados al inventario creativo.");
 }
 
 static void hook_initTiles(void* a, void* b) {
@@ -628,13 +636,13 @@ static void init(void) {
 
 	if (initDone) return;
 	initDone = 1;
-	LOG("=== Muebles PE 0.8.1 (addon nativo) iniciando ===");
+	log_msg("=== Muebles PE 0.8.1 (addon nativo) iniciando ===");
 
 	hMc = dlopen("libminecraftpe.so", RTLD_NOW | RTLD_GLOBAL);
-	if (!hMc) { LOG("ABORTO: no pude abrir libminecraftpe.so"); return; }
+	if (!hMc) { log_msg("ABORTO: no pude abrir libminecraftpe.so"); return; }
 
 	hook = find_hook_fn();
-	if (!hook) { LOG("ABORTO: no existe MSHookFunction"); return; }
+	if (!hook) { log_msg("ABORTO: no existe MSHookFunction"); return; }
 
 	tileCtorStr          = (F_TileCtorStr)sym("_ZN4TileC1EiSsPK8Material");
 	tileItemCtor         = (F_TileItemCtor)sym("_ZN8TileItemC1Ei");
@@ -680,7 +688,7 @@ static void init(void) {
 	    !sndWood || !sndStone || !sndCloth || !matWood || !matStone || !matCloth ||
 	    !pInitTiles || !pInitItems || !pTess) ok = 0;
 
-	if (!ok) { LOG("ABORTO: faltan simbolos criticos."); return; }
+	if (!ok) { log_msg("ABORTO: faltan simbolos criticos."); return; }
 
 	hook(pInitTiles, (void*)hook_initTiles, (void**)&origInitTiles);
 	hook(pInitItems, (void*)hook_initItems, (void**)&origInitItems);
@@ -690,12 +698,12 @@ static void init(void) {
 	if (pGetTex)   hook(pGetTex,   (void*)hook_tileGetTexture,  (void**)&tileGetTexture);
 
 	if (arrTiles[1] != NULL) {
-		LOG("Tile::initTiles ya habia corrido -> creando bloques ahora mismo");
+		log_msg("Tile::initTiles ya habia corrido -> creando bloques ahora mismo");
 		create_tiles();
 		create_items();
 	}
 
-	LOG("Hooks instalados correctamente.");
+	log_msg("Hooks instalados correctamente.");
 }
 
 EXPORT int JNI_OnLoad(void* vm, void* reserved) {
