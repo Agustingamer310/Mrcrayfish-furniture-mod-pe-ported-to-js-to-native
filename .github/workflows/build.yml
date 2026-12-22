@@ -13,6 +13,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verificar archivos del repo
+        run: |
+          echo "=== Archivos encontrados en el repo ==="
+          find . -maxdepth 4 -not -path '*/.*'
+
       - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
           SUB="dl"
@@ -24,14 +29,34 @@ jobs:
 
       - name: Compilar codigo nativo
         run: |
-          ANDROID_MK=$(find . -name "Android.mk" | head -n 1)
-          APP_MK=$(find . -name "Application.mk" | head -n 1)
-          PROJ_DIR=$(dirname "$(dirname "$ANDROID_MK")")
-          echo "Compilando desde $PROJ_DIR ($ANDROID_MK)"
+          C_FILE=$(find . -name "furniture081.c" | head -n 1)
+          if [ -z "$C_FILE" ]; then
+            echo "ERROR: No subiste furniture081.c al repositorio!"
+            exit 1
+          fi
+          JNI_DIR=$(dirname "$C_FILE")
+          PROJ_DIR=$(dirname "$JNI_DIR")
+          if [ ! -f "$JNI_DIR/Android.mk" ]; then
+            cat << 'EOF' > "$JNI_DIR/Android.mk"
+          LOCAL_PATH := $(call my-dir)
+          include $(CLEAR_VARS)
+          LOCAL_MODULE := furniture081
+          LOCAL_SRC_FILES := furniture081.c
+          LOCAL_LDLIBS := -llog -ldl
+          include $(BUILD_SHARED_LIBRARY)
+          EOF
+          fi
+          if [ ! -f "$JNI_DIR/Application.mk" ]; then
+            cat << 'EOF' > "$JNI_DIR/Application.mk"
+          APP_ABI := armeabi-v7a
+          APP_PLATFORM := android-9
+          EOF
+          fi
+          echo "Compilando desde $PROJ_DIR ($JNI_DIR)"
           "$NDK/ndk-build" \
             NDK_PROJECT_PATH="$PROJ_DIR" \
-            APP_BUILD_SCRIPT="$ANDROID_MK" \
-            NDK_APPLICATION_MK="$APP_MK" \
+            APP_BUILD_SCRIPT="$JNI_DIR/Android.mk" \
+            NDK_APPLICATION_MK="$JNI_DIR/Application.mk" \
             NDK_TOOLCHAIN_VERSION=4.9 \
             -j"$(nproc)"
           mkdir -p libs/armeabi-v7a
