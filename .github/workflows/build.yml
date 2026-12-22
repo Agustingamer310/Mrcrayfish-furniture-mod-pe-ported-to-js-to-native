@@ -1,4 +1,4 @@
-name: Compilar addon (MCPE 0.11.1)
+name: Compilar addon (MCPE 0.8.1)
 
 on:
   push:
@@ -8,49 +8,16 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: r16b
     steps:
       - uses: actions/checkout@v4
 
-      - name: Descomprimir proyecto y restaurar imagenes
+      - name: Descargar NDK ${{ env.NDK_VERSION }}
         run: |
-          unzip -q -o "MrCrayfishFurnitureMod-MCPE-v4-0.11.1 (1).zip"
-
-          MANIFEST=$(find . -name "AndroidManifest.xml" | head -n 1)
-          if [ -z "$MANIFEST" ]; then
-            echo "ERROR: No se encontro AndroidManifest.xml dentro del ZIP."
-            exit 1
-          fi
-
-          PROJ_DIR=$(dirname "$MANIFEST")
-          if [ "$PROJ_DIR" != "." ]; then
-            echo "Moviendo proyecto desde $PROJ_DIR a la raiz..."
-            cp -r "$PROJ_DIR"/* .
-          fi
-
-          if [ -f "assets/images/items-opaque.png.b64" ]; then
-            base64 -d assets/images/items-opaque.png.b64 > assets/images/items-opaque.png
-            rm assets/images/items-opaque.png.b64
-          fi
-
-          if [ -f "assets/images/art/kz.png.b64" ]; then
-            mkdir -p assets/images/art
-            base64 -d assets/images/art/kz.png.b64 > assets/images/art/kz.png
-            rm assets/images/art/kz.png.b64
-          fi
-
-      - name: Instalar NDK r16b con sdkmanager
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME" -name "sdkmanager" | head -n 1)
-          yes | "$SDKMANAGER" "ndk;16.1.4479499" > /dev/null
-          echo "NDK=$ANDROID_HOME/ndk/16.1.4479499" >> "$GITHUB_ENV"
-
-      - name: Crear librerias stub (BlockLauncher las reemplaza al cargar el addon)
-        run: |
-          GCC="$NDK/toolchains/arm-linux-androideabi-4.9/prebuilt/linux-x86_64/bin/arm-linux-androideabi-gcc"
-          echo "" > stub.c
-          "$GCC" -shared -nostdlib -Wl,-soname,libminecraftpe.so -o jni/libminecraftpe.so stub.c
-          "$GCC" -shared -nostdlib -Wl,-soname,libmcpelauncher_tinysubstrate.so -o jni/libmcpelauncher_tinysubstrate.so stub.c
-          ls -la jni/*.so
+          curl -fsSL -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux-x86_64.zip"
+          unzip -q ndk.zip -d "$HOME"
+          echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Compilar codigo nativo
         run: |
@@ -63,18 +30,20 @@ jobs:
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
           mkdir -p out stage/lib
           cp -r libs/armeabi-v7a stage/lib/
-          "$BT/aapt" package -f -M AndroidManifest.xml -S res -A assets -I "$JAR" -F out/unsigned.apk
+          "$BT/aapt" package -f -M AndroidManifest.xml -S res -I "$JAR" -F out/unsigned.apk
           (cd stage && find lib -type f -exec "$BT/aapt" add ../out/unsigned.apk {} +)
           "$BT/zipalign" -f 4 out/unsigned.apk out/aligned.apk
           keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android \
             -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FurniturePE"
           "$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android \
             --min-sdk-version 9 --v2-signing-enabled false \
-            --out out/MrCrayfishFurniture-v4-0.11.1.apk out/aligned.apk
+            --out out/MueblesPE-081-addon.apk out/aligned.apk
           ls -la out/
 
-      - name: Subir APK
+      - name: Subir APK y script de ayuda
         uses: actions/upload-artifact@v4
         with:
-          name: MrCrayfishFurniture-v4-0.11.1-apk
-          path: out/MrCrayfishFurniture-v4-0.11.1.apk
+          name: MueblesPE-0.8.1
+          path: |
+            out/MueblesPE-081-addon.apk
+            script/MueblesNativos081.js
